@@ -1,6 +1,15 @@
 # ListeningBox
 
-A personal iOS keep-alive Apple Music / Marvis Pro scrobbler for **ListenBrainz** (built for sideloading via **SideStore**).
+A personal iOS keep-alive Apple Music / Marvis Pro scrobbler for **ListenBrainz** (built for sideloading via **Feather** or **SideStore**).
+
+## Feather / SideStore Source Repo (Auto-Updating)
+Add this repository URL directly in **Feather** (Sources → `+`) or **SideStore** (Sources → `+`):
+
+```text
+https://raw.githubusercontent.com/BoxIsMyNamee/ListeningBox/main/app-repo.json
+```
+
+Every build automatically bumps the version, publishes a GitHub Release with `ListeningBox.ipa`, and updates `app-repo.json` so Feather detects new versions and lets you update in one tap.
 
 ## Features
 - **Live `playing_now` status** pushed to ListenBrainz (configurable 0–15s debounce, default 5s).
@@ -9,11 +18,6 @@ A personal iOS keep-alive Apple Music / Marvis Pro scrobbler for **ListenBrainz*
 - **Auto-sleep**: Automatically shuts off the silent keep-alive after 10 minutes (configurable) of paused/stopped playback so it doesn't drain battery overnight.
 - **Offline queue**: Persists missed listens locally and syncs them automatically when back online.
 - **Shortcuts Automation support**: Includes **Wake / Restart ListeningBox** (`openAppWhenRun = false`) so reopening Marvis Pro (even after force-closing it) silently restarts ListeningBox in the background.
-
-## Installing with SideStore
-1. Go to the **Actions** tab of this repository → open the latest **Build Unsigned IPA** run → download **ListeningBox-IPA** and unzip `ListeningBox.ipa`.
-2. Share `ListeningBox.ipa` to **SideStore** to sign and install.
-3. Open **ListeningBox**, grant **Media & Apple Music** access, open **Settings**, and paste your **ListenBrainz User Token** (`listenbrainz.org` → Settings → User Token).
 
 ## Auto-Restart When Opening Marvis Pro
 1. Open Apple **Shortcuts** → **Automation** → **+**.
