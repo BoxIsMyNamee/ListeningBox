@@ -68,6 +68,15 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             build
 
+      - name: Verify built Info.plist
+        run: |
+          PLIST="build/Build/Products/Release-iphoneos/ListeningBox.app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSAppleMusicUsageDescription" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes:0" "$PLIST" | grep -qx "audio"
+          BUILT_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
+          echo "Built CFBundleShortVersionString: ${BUILT_VER}"
+          test "${BUILT_VER}" = "${{ steps.ver.outputs.version }}"
+
       - name: Package IPA
         id: pkg
         run: |

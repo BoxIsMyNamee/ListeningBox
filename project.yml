@@ -18,8 +18,6 @@ targets:
     platform: iOS
     sources:
       - path: ListeningBox
-    info:
-      path: ListeningBox/Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.boxismynamee.listeningbox
