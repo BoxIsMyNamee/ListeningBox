@@ -14,6 +14,14 @@
       "tintColor": "eb734b",
       "versions": [
         {
+          "version": "1.0.4",
+          "date": "2026-12-29T23:54:15Z",
+          "size": 232997,
+          "downloadURL": "https://github.com/BoxIsMyNamee/ListeningBox/releases/download/v1.0.4/ListeningBox.ipa",
+          "localizedDescription": "Fix launch crash: stop XcodeGen from overwriting Info.plist (preserves NSAppleMusicUsageDescription, UIBackgroundModes, and version)",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.3",
           "date": "2026-12-29T23:40:29Z",
           "size": 232681,
@@ -23,11 +31,11 @@
         }
       ],
       "appPermissions": {},
-      "version": "1.0.3",
-      "versionDate": "2026-12-29T23:40:29Z",
-      "versionDescription": "Send Authorization token to ListenBrainz /metadata/lookup and keep MusicBrainz fallback gentle",
-      "size": 232681,
-      "downloadURL": "https://github.com/BoxIsMyNamee/ListeningBox/releases/download/v1.0.3/ListeningBox.ipa"
+      "version": "1.0.4",
+      "versionDate": "2026-12-29T23:54:15Z",
+      "versionDescription": "Fix launch crash: stop XcodeGen from overwriting Info.plist (preserves NSAppleMusicUsageDescription, UIBackgroundModes, and version)",
+      "size": 232997,
+      "downloadURL": "https://github.com/BoxIsMyNamee/ListeningBox/releases/download/v1.0.4/ListeningBox.ipa"
     }
   ]
 }
