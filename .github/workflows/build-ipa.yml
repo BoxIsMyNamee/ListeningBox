@@ -1,0 +1,49 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild \
+            -project ListeningBox.xcodeproj \
+            -scheme ListeningBox \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Package IPA for SideStore
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/ListeningBox.app Payload/
+          zip -r ListeningBox.ipa Payload
+          ls -lh ListeningBox.ipa
+
+      - name: Upload ListeningBox.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ListeningBox-IPA
+          path: ListeningBox.ipa
+          retention-days: 90
