@@ -319,9 +319,10 @@ final class ScrobbleManager: ObservableObject {
 
         // Start MBID resolution immediately so cover art is ready for both playing_now and scrobble
         if enableMBIDLookup {
+            let token = userToken
             mbidLookupTask = Task { [weak self] in
                 guard let self else { return }
-                let resolved = await self.client.lookupMBIDs(for: info)
+                let resolved = await self.client.lookupMBIDs(for: info, token: token)
                 guard !Task.isCancelled, self.currentTrack?.identityKey == info.identityKey else { return }
                 self.currentMBIDs = resolved
             }
@@ -466,12 +467,12 @@ final class ScrobbleManager: ObservableObject {
     }
 
     private func scrobbleTrack(_ track: TrackInfo, listenedAt: Int, mbids: MBIDMatch?) async {
+        let token = userToken
         var resolvedMBIDs = mbids
-        if enableMBIDLookup && resolvedMBIDs == nil {
-            resolvedMBIDs = await client.lookupMBIDs(for: track)
+        if enableMBIDLookup && resolvedMBIDs == nil && !token.isEmpty {
+            resolvedMBIDs = await client.lookupMBIDs(for: track, token: token)
         }
 
-        let token = userToken
         guard !token.isEmpty else {
             enqueue(PendingListen(track: track, listenedAt: listenedAt, mbids: resolvedMBIDs))
             log(.queued, "No token — queued \(track.artist) – \(track.title)")

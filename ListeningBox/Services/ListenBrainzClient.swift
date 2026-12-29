@@ -72,19 +72,19 @@ actor ListenBrainzClient {
     /// Resolves MusicBrainz IDs (`recording_mbid`, `release_mbid`, `artist_mbids`) so
     /// ListenBrainz can link the listen to Cover Art Archive and display album artwork
     /// instead of a blank placeholder. Does NOT alter or strip the submitted track metadata.
-    func lookupMBIDs(for track: TrackInfo) async -> MBIDMatch? {
+    func lookupMBIDs(for track: TrackInfo, token: String) async -> MBIDMatch? {
         let cacheKey = track.lookupCacheKey
         if let cached = mbidCache[cacheKey] {
             return cached
         }
 
-        // 1. Fast ListenBrainz metadata lookup first
-        if let lbMatch = await lookupViaListenBrainz(track: track), lbMatch.releaseMBID != nil {
+        // 1. Authenticated ListenBrainz metadata lookup first (requires Token header since Dec 2025)
+        if let lbMatch = await lookupViaListenBrainz(track: track, token: token), lbMatch.releaseMBID != nil {
             mbidCache[cacheKey] = lbMatch
             return lbMatch
         }
 
-        // 2. Fallback to MusicBrainz recording search (better release/album matching)
+        // 2. Single gentle fallback to MusicBrainz recording search (no retry hammering on 503)
         if let mbMatch = await lookupViaMusicBrainz(track: track), mbMatch.hasAnyMBID {
             mbidCache[cacheKey] = mbMatch
             return mbMatch
@@ -94,7 +94,10 @@ actor ListenBrainzClient {
         return nil
     }
 
-    private func lookupViaListenBrainz(track: TrackInfo) async -> MBIDMatch? {
+    private func lookupViaListenBrainz(track: TrackInfo, token: String) async -> MBIDMatch? {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
         var components = URLComponents(url: lbBaseURL.appendingPathComponent("1/metadata/lookup/"), resolvingAgainstBaseURL: false)
         var items = [
             URLQueryItem(name: "artist_name", value: track.artist),
@@ -108,6 +111,7 @@ actor ListenBrainzClient {
         guard let url = components?.url else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        request.setValue("Token \(trimmed)", forHTTPHeaderField: "Authorization")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
 
         do {
@@ -141,17 +145,7 @@ actor ListenBrainzClient {
         if let album = track.album, !album.isEmpty {
             query += " AND release:\"\(escapeLucene(album))\""
         }
-
-        if let match = await queryMusicBrainzRecordings(query: query, preferredAlbum: track.album) {
-            return match
-        }
-
-        // If album-constrained query missed (e.g. slight release title difference), retry with track + artist
-        if let album = track.album, !album.isEmpty {
-            let fallbackQuery = "recording:\"\(escapedTrack)\" AND artist:\"\(escapedArtist)\""
-            return await queryMusicBrainzRecordings(query: fallbackQuery, preferredAlbum: album)
-        }
-        return nil
+        return await queryMusicBrainzRecordings(query: query, preferredAlbum: track.album)
     }
 
     private func queryMusicBrainzRecordings(query: String, preferredAlbum: String?) async -> MBIDMatch? {
