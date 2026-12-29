@@ -1,0 +1,33 @@
+{
+  "name": "ListeningBox",
+  "identifier": "com.boxismynamee.listeningbox.repo",
+  "iconURL": "https://raw.githubusercontent.com/BoxIsMyNamee/ListeningBox/main/ListeningBox/Assets.xcassets/AppIcon.appiconset/icon.png",
+  "website": "https://github.com/BoxIsMyNamee/ListeningBox",
+  "apps": [
+    {
+      "name": "ListeningBox",
+      "bundleIdentifier": "com.boxismynamee.listeningbox",
+      "developerName": "BoxIsMyNamee",
+      "iconURL": "https://raw.githubusercontent.com/BoxIsMyNamee/ListeningBox/main/ListeningBox/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "localizedDescription": "Personal keep-alive Apple Music / Marvis Pro scrobbler for ListenBrainz with live Playing Now status, automatic MusicBrainz cover-art linking, auto-sleep, offline queue, and Shortcuts automation support.",
+      "subtitle": "Keep-alive Apple Music scrobbler for ListenBrainz",
+      "tintColor": "eb734b",
+      "versions": [
+        {
+          "version": "1.0.3",
+          "date": "2026-12-29T23:40:29Z",
+          "size": 232681,
+          "downloadURL": "https://github.com/BoxIsMyNamee/ListeningBox/releases/download/v1.0.3/ListeningBox.ipa",
+          "localizedDescription": "Send Authorization token to ListenBrainz /metadata/lookup and keep MusicBrainz fallback gentle",
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {},
+      "version": "1.0.3",
+      "versionDate": "2026-12-29T23:40:29Z",
+      "versionDescription": "Send Authorization token to ListenBrainz /metadata/lookup and keep MusicBrainz fallback gentle",
+      "size": 232681,
+      "downloadURL": "https://github.com/BoxIsMyNamee/ListeningBox/releases/download/v1.0.3/ListeningBox.ipa"
+    }
+  ]
+}
