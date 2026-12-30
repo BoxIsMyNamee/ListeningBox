@@ -276,6 +276,22 @@ actor ListenBrainzClient {
         try await postSubmitListens(listenType: "playing_now", payload: [entry], token: token)
     }
 
+    /// Clears ListeningBox's live `playing_now` entry on ListenBrainz so companion scrobblers
+    /// (such as live_scrobbler.py) know ListeningBox has yielded the floor.
+    func clearPlayingNow(token: String) async {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        var request = URLRequest(url: lbBaseURL.appendingPathComponent("1/playing-now/delete"))
+        request.httpMethod = "POST"
+        request.setValue("Token \(trimmed)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["submission_client": "ListeningBox"])
+
+        _ = try? await session.data(for: request)
+    }
+
     func submitListen(track: TrackInfo, listenedAt: Int, mbids: MBIDMatch?, token: String) async throws {
         let entry: [String: Any] = [
             "listened_at": listenedAt,

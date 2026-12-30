@@ -50,6 +50,7 @@ final class ScrobbleManager: ObservableObject {
 
     private var heartbeatTimer: Timer?
     private var playingNowTask: Task<Void, Never>?
+    private var clearPlayingNowTask: Task<Void, Never>?
     private var mbidLookupTask: Task<Void, Never>?
     private var playerObservers: [NSObjectProtocol] = []
 
@@ -153,6 +154,17 @@ final class ScrobbleManager: ObservableObject {
         isKeepAliveActive = false
         idleSecondsRemaining = nil
         pausedSince = nil
+        playingNowTask?.cancel()
+        playingNowTask = nil
+        clearPlayingNowTask?.cancel()
+        clearPlayingNowTask = nil
+        if hasSentPlayingNow {
+            hasSentPlayingNow = false
+            let token = userToken
+            Task { [weak self] in
+                await self?.client.clearPlayingNow(token: token)
+            }
+        }
         log(.info, reason)
     }
 
@@ -260,9 +272,12 @@ final class ScrobbleManager: ObservableObject {
                 accumulatedPlayTime = 0
                 scrobbleThreshold = 0
                 hasScrobbledCurrent = false
-                hasSentPlayingNow = false
                 playingNowTask?.cancel()
+                playingNowTask = nil
                 mbidLookupTask?.cancel()
+                if hasSentPlayingNow {
+                    scheduleClearPlayingNow(delaySeconds: 10.0)
+                }
             }
             updateIdleState()
             return
@@ -284,6 +299,8 @@ final class ScrobbleManager: ObservableObject {
             finalizeOutgoingTrackIfEligible()
             beginNewTrackSession(info: info, mediaItem: item)
         } else if isPlaying {
+            clearPlayingNowTask?.cancel()
+            clearPlayingNowTask = nil
             pausedSince = nil
             idleSecondsRemaining = nil
             if !hasSentPlayingNow && playingNowTask == nil {
@@ -316,6 +333,8 @@ final class ScrobbleManager: ObservableObject {
         isPlaying = playingNow
 
         if playingNow {
+            clearPlayingNowTask?.cancel()
+            clearPlayingNowTask = nil
             pausedSince = nil
             idleSecondsRemaining = nil
             lastTickDate = Date()
@@ -323,21 +342,41 @@ final class ScrobbleManager: ObservableObject {
                 try? keepAlive.start()
                 isKeepAliveActive = keepAlive.active
             }
-            if wasPausedForLong, let track = currentTrack {
-                // ListenBrainz clears playing_now after inactivity; re-send on resume
+            if wasPausedForLong || !hasSentPlayingNow, let track = currentTrack {
+                // ListenBrainz clears playing_now after inactivity or our pause-clear; re-send on resume
                 hasSentPlayingNow = false
                 schedulePlayingNow(for: track)
             }
             refreshNowPlaying()
         } else {
             lastTickDate = nil
+            if hasSentPlayingNow {
+                scheduleClearPlayingNow(delaySeconds: 15.0)
+            }
             updateIdleState()
+        }
+    }
+
+    private func scheduleClearPlayingNow(delaySeconds: Double) {
+        clearPlayingNowTask?.cancel()
+        clearPlayingNowTask = Task { [weak self] in
+            guard let self else { return }
+            if delaySeconds > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+            }
+            guard !Task.isCancelled, !self.isPlaying, self.hasSentPlayingNow else { return }
+            let token = self.userToken
+            self.hasSentPlayingNow = false
+            await self.client.clearPlayingNow(token: token)
+            self.log(.info, "Cleared Playing Now (paused)")
         }
     }
 
     private func beginNewTrackSession(info: TrackInfo, mediaItem: MPMediaItem) {
         playingNowTask?.cancel()
         playingNowTask = nil
+        clearPlayingNowTask?.cancel()
+        clearPlayingNowTask = nil
         mbidLookupTask?.cancel()
         mbidLookupTask = nil
 
