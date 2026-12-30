@@ -72,6 +72,12 @@ actor ListenBrainzClient {
 
     // MARK: - MBID Lookup (for Cover Art Archive album art on ListenBrainz)
 
+    private enum LookupOutcome {
+        case found(MBIDMatch)
+        case notFound
+        case transientError
+    }
+
     /// Resolves MusicBrainz IDs (`recording_mbid`, `release_mbid`, `artist_mbids`) so
     /// ListenBrainz can link the listen to Cover Art Archive and display album artwork
     /// instead of a blank placeholder. Does NOT alter or strip the submitted track metadata.
@@ -84,26 +90,64 @@ actor ListenBrainzClient {
             return nil
         }
 
-        // 1. Authenticated ListenBrainz metadata lookup first (requires Token header since Dec 2025)
-        let lbMatch = await lookupViaListenBrainz(track: track, token: token)
-        if let lbMatch, lbMatch.releaseMBID != nil {
-            storeInCache(key: cacheKey, match: lbMatch)
-            return lbMatch
+        var hitTransientError = false
+        var bestPartialMatch: MBIDMatch?
+
+        // 1a. Authenticated ListenBrainz metadata lookup with release_name first
+        switch await lookupViaListenBrainz(track: track, token: token, includeRelease: true) {
+        case .found(let match):
+            if match.releaseMBID != nil {
+                storeInCache(key: cacheKey, match: match)
+                return match
+            }
+            bestPartialMatch = match
+        case .notFound:
+            break
+        case .transientError:
+            hitTransientError = true
         }
 
-        // 2. Single gentle fallback to MusicBrainz recording search (no retry hammering on 503)
-        if let mbMatch = await lookupViaMusicBrainz(track: track), mbMatch.hasAnyMBID {
-            storeInCache(key: cacheKey, match: mbMatch)
-            return mbMatch
+        // 1b. Retry ListenBrainz without release_name when album is non-empty
+        // (Apple Music's " - Single" / " - EP" suffixes often break release matching)
+        let hasAlbum = track.album.map { !$0.isEmpty } ?? false
+        if hasAlbum {
+            switch await lookupViaListenBrainz(track: track, token: token, includeRelease: false) {
+            case .found(let match):
+                if match.releaseMBID != nil {
+                    storeInCache(key: cacheKey, match: match)
+                    return match
+                }
+                if bestPartialMatch == nil {
+                    bestPartialMatch = match
+                }
+            case .notFound:
+                break
+            case .transientError:
+                hitTransientError = true
+            }
         }
 
-        // Preserve partial ListenBrainz match (e.g. recording_mbid/artist_mbids) if MusicBrainz was unavailable
-        if let lbMatch, lbMatch.hasAnyMBID {
-            storeInCache(key: cacheKey, match: lbMatch)
-            return lbMatch
+        // 2. Single gentle fallback to MusicBrainz recording search (using normalized release query)
+        switch await lookupViaMusicBrainz(track: track) {
+        case .found(let match) where match.hasAnyMBID:
+            storeInCache(key: cacheKey, match: match)
+            return match
+        case .found, .notFound:
+            break
+        case .transientError:
+            hitTransientError = true
         }
 
-        negativeCache.insert(cacheKey)
+        // Preserve partial ListenBrainz match (e.g. recording_mbid/artist_mbids) if MusicBrainz failed or found nothing
+        if let partial = bestPartialMatch, partial.hasAnyMBID {
+            storeInCache(key: cacheKey, match: partial)
+            return partial
+        }
+
+        // Only negative-cache when no lookup encountered a transient error (503/429/network failure)
+        if !hitTransientError {
+            negativeCache.insert(cacheKey)
+        }
         return nil
     }
 
@@ -134,21 +178,21 @@ actor ListenBrainzClient {
         try? data.write(to: cacheFileURL, options: .atomic)
     }
 
-    private func lookupViaListenBrainz(track: TrackInfo, token: String) async -> MBIDMatch? {
+    private func lookupViaListenBrainz(track: TrackInfo, token: String, includeRelease: Bool) async -> LookupOutcome {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty else { return .transientError }
 
         var components = URLComponents(url: lbBaseURL.appendingPathComponent("1/metadata/lookup/"), resolvingAgainstBaseURL: false)
         var items = [
             URLQueryItem(name: "artist_name", value: track.artist),
             URLQueryItem(name: "recording_name", value: track.title)
         ]
-        if let album = track.album, !album.isEmpty {
+        if includeRelease, let album = track.album, !album.isEmpty {
             items.append(URLQueryItem(name: "release_name", value: album))
         }
         components?.queryItems = items
 
-        guard let url = components?.url else { return nil }
+        guard let url = components?.url else { return .notFound }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("Token \(trimmed)", forHTTPHeaderField: "Authorization")
@@ -157,7 +201,7 @@ actor ListenBrainzClient {
         do {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                return nil
+                return .transientError
             }
 
             struct LookupResponse: Decodable {
@@ -172,30 +216,44 @@ actor ListenBrainzClient {
                 releaseMBID: decoded.release_mbid,
                 artistMBIDs: decoded.artist_mbids ?? []
             )
-            return match.hasAnyMBID ? match : nil
+            return match.hasAnyMBID ? .found(match) : .notFound
         } catch {
-            return nil
+            return .transientError
         }
     }
 
-    private func lookupViaMusicBrainz(track: TrackInfo) async -> MBIDMatch? {
+    private func lookupViaMusicBrainz(track: TrackInfo) async -> LookupOutcome {
         let escapedTrack = escapeLucene(track.title)
         let escapedArtist = escapeLucene(track.artist)
         var query = "recording:\"\(escapedTrack)\" AND artist:\"\(escapedArtist)\""
-        if let album = track.album, !album.isEmpty {
+        let normalizedAlbum = track.album.map(normalizedReleaseForSearch)
+        if let album = normalizedAlbum, !album.isEmpty {
             query += " AND release:\"\(escapeLucene(album))\""
         }
-        return await queryMusicBrainzRecordings(query: query, preferredAlbum: track.album)
+        return await queryMusicBrainzRecordings(query: query, preferredAlbum: normalizedAlbum)
     }
 
-    private func queryMusicBrainzRecordings(query: String, preferredAlbum: String?) async -> MBIDMatch? {
+    /// Strips Apple Music's trailing " - Single" / " - EP" suffixes for MusicBrainz search queries only.
+    /// Never applied to the submitted track metadata in `buildTrackMetadata`.
+    private func normalizedReleaseForSearch(_ album: String) -> String {
+        let trimmed = album.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in [" - Single", " - EP"] {
+            if trimmed.count > suffix.count,
+               trimmed.range(of: suffix, options: [.anchored, .backwards, .caseInsensitive]) != nil {
+                return String(trimmed.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return trimmed
+    }
+
+    private func queryMusicBrainzRecordings(query: String, preferredAlbum: String?) async -> LookupOutcome {
         var components = URLComponents(url: mbBaseURL.appendingPathComponent("ws/2/recording/"), resolvingAgainstBaseURL: false)
         components?.queryItems = [
             URLQueryItem(name: "query", value: query),
             URLQueryItem(name: "fmt", value: "json"),
             URLQueryItem(name: "limit", value: "5")
         ]
-        guard let url = components?.url else { return nil }
+        guard let url = components?.url else { return .notFound }
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -205,7 +263,7 @@ actor ListenBrainzClient {
         do {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                return nil
+                return .transientError
             }
 
             struct MBSearchResponse: Decodable {
@@ -233,11 +291,11 @@ actor ListenBrainzClient {
             }
 
             let decoded = try JSONDecoder().decode(MBSearchResponse.self, from: data)
-            guard let recordings = decoded.recordings, !recordings.isEmpty else { return nil }
+            guard let recordings = decoded.recordings, !recordings.isEmpty else { return .notFound }
 
             // Require a reasonably confident match (>= 80)
             let goodRecordings = recordings.filter { ($0.score ?? 0) >= 80 }
-            guard let best = goodRecordings.first else { return nil }
+            guard let best = goodRecordings.first else { return .notFound }
 
             let artistMBIDs = (best.artistCredit ?? []).compactMap { $0.artist?.id }
             let releases = best.releases ?? []
@@ -251,13 +309,13 @@ actor ListenBrainzClient {
                 ?? releases.first(where: { ($0.status ?? "").lowercased() == "official" })
                 ?? releases.first
 
-            return MBIDMatch(
+            return .found(MBIDMatch(
                 recordingMBID: best.id,
                 releaseMBID: chosenRelease?.id,
                 artistMBIDs: artistMBIDs
-            )
+            ))
         } catch {
-            return nil
+            return .transientError
         }
     }
 
