@@ -6,6 +6,8 @@ on:
     paths-ignore:
       - 'app-repo.json'
       - 'README.md'
+      - 'macos-daemon/**'
+      - 'linux-companion/**'
     tags: [ 'v*' ]
   workflow_dispatch:
 
