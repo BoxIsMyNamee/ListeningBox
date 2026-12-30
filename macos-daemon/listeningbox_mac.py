@@ -347,8 +347,26 @@ def is_music_app_running() -> bool:
         return False
 
 
+_LAST_POLL_ERROR: Optional[str] = None
+
+
+def _safe_float(val: str) -> float:
+    try:
+        return float(val)
+    except Exception:
+        return 0.0
+
+
+def _safe_int(val: str) -> int:
+    try:
+        return int(float(val))
+    except Exception:
+        return 0
+
+
 def poll_apple_music() -> Tuple[bool, Optional[Dict[str, Any]], float]:
     """Returns (is_playing, track_dict_or_None, player_position)."""
+    global _LAST_POLL_ERROR
     if not is_music_app_running():
         return False, None, 0.0
     try:
@@ -356,23 +374,32 @@ def poll_apple_music() -> Tuple[bool, Optional[Dict[str, Any]], float]:
             ["osascript", "-e", APPLESCRIPT_NOW_PLAYING],
             capture_output=True,
             text=True,
-            timeout=4,
+            timeout=5,
         )
+        if res.returncode != 0:
+            err = (res.stderr or f"osascript exit {res.returncode}").strip()
+            if err != _LAST_POLL_ERROR:
+                _LAST_POLL_ERROR = err
+                log(f"AppleScript error: {err}")
+            return False, None, 0.0
+        _LAST_POLL_ERROR = None
         out = res.stdout.strip()
-        if res.returncode != 0 or not out or out == "STOPPED":
+        if not out or out == "STOPPED":
             return False, None, 0.0
         parts = out.split("\t")
         if len(parts) < 7:
             return False, None, 0.0
         state = parts[0].strip().lower()
-        pos = float(parts[1]) if parts[1] else 0.0
-        dur = float(parts[2]) if parts[2] else 0.0
-        tnum = int(float(parts[3])) if parts[3] else 0
+        pos = _safe_float(parts[1])
+        dur = _safe_float(parts[2])
+        tnum = _safe_int(parts[3])
         pid = parts[4].strip()
         artist = parts[5].strip()
         title = parts[6].strip()
         album = parts[7].strip() if len(parts) > 7 else ""
-        if not artist or not title:
+        if album == "missing value":
+            album = ""
+        if not artist or artist == "missing value" or not title or title == "missing value":
             return False, None, 0.0
         track = {
             "id": pid,
@@ -384,7 +411,11 @@ def poll_apple_music() -> Tuple[bool, Optional[Dict[str, Any]], float]:
             "key": f"{pid}|{artist}|{title}|{album}",
         }
         return (state == "playing"), track, pos
-    except Exception:
+    except Exception as e:
+        err = str(e)
+        if err != _LAST_POLL_ERROR:
+            _LAST_POLL_ERROR = err
+            log(f"Poll error: {err}")
         return False, None, 0.0
 
 
