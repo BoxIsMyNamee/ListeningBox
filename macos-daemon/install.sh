@@ -23,7 +23,7 @@ echo "Using Python: $PYTHON_BIN"
 if [[ -f "$CONFIG_PATH" ]]; then
   echo "Existing config found at $CONFIG_PATH (keeping it)."
 else
-  read -rsp "Paste your ListenBrainz User Token: " LB_TOKEN
+  read -rsp "Paste your ListenBrainz User Token: " LB_TOKEN </dev/tty
   echo ""
   LB_TOKEN="$(printf '%s' "$LB_TOKEN" | tr -d '[:space:]')"
   if [[ -z "$LB_TOKEN" ]]; then
