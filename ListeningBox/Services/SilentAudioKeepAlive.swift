@@ -88,7 +88,18 @@ final class SilentAudioKeepAlive {
             }
         }
 
-        observers = [interruptionObserver, routeObserver]
+        let resetObserver = center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning else { return }
+                try? self.restart()
+            }
+        }
+
+        observers = [interruptionObserver, routeObserver, resetObserver]
     }
 
     /// Generates a tiny 16-bit mono PCM silent WAV buffer entirely in memory.

@@ -24,6 +24,7 @@ final class ScrobbleManager: ObservableObject {
     @Published var idleSecondsRemaining: Int?
     @Published var pendingQueue: [PendingListen] = []
     @Published var activityLog: [ActivityLogEntry] = []
+    @Published var scrobblesToday: Int = 0
 
     // MARK: - Settings (persisted)
     @Published var connectedUsername: String {
@@ -63,6 +64,8 @@ final class ScrobbleManager: ObservableObject {
         static let playingNowDelay = "lb_playing_now_delay"
         static let autoSleepMinutes = "lb_auto_sleep_minutes"
         static let enableMBIDLookup = "lb_enable_mbid_lookup"
+        static let scrobblesTodayCount = "lb_scrobbles_today_count"
+        static let scrobblesTodayDay = "lb_scrobbles_today_day"
     }
 
     private init() {
@@ -72,6 +75,7 @@ final class ScrobbleManager: ObservableObject {
         self.autoSleepMinutes = defaults.object(forKey: Keys.autoSleepMinutes) as? Int ?? 10
         self.enableMBIDLookup = defaults.object(forKey: Keys.enableMBIDLookup) as? Bool ?? true
 
+        loadTodayCount()
         loadQueue()
     }
 
@@ -216,9 +220,16 @@ final class ScrobbleManager: ObservableObject {
         player.endGeneratingPlaybackNotifications()
     }
 
+    func handleSceneBecameActive() {
+        mediaAuthStatus = MPMediaLibrary.authorizationStatus()
+        loadTodayCount()
+        refreshNowPlaying()
+        Task { await flushPendingQueue() }
+    }
+
     private func startHeartbeat() {
         stopHeartbeat()
-        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.onHeartbeat()
             }
@@ -242,6 +253,7 @@ final class ScrobbleManager: ObservableObject {
               let title = item.title, !title.isEmpty,
               let artist = item.artist, !artist.isEmpty else {
             if currentTrack != nil {
+                finalizeOutgoingTrackIfEligible()
                 currentTrack = nil
                 currentArtwork = nil
                 currentMBIDs = nil
@@ -269,6 +281,7 @@ final class ScrobbleManager: ObservableObject {
         )
 
         if info.identityKey != currentTrack?.identityKey {
+            finalizeOutgoingTrackIfEligible()
             beginNewTrackSession(info: info, mediaItem: item)
         } else if isPlaying {
             pausedSince = nil
@@ -281,8 +294,25 @@ final class ScrobbleManager: ObservableObject {
         updateIdleState()
     }
 
+    private func finalizeOutgoingTrackIfEligible() {
+        guard let outgoing = currentTrack, !hasScrobbledCurrent, scrobbleThreshold > 0 else { return }
+        if let lastTick = lastTickDate {
+            let delta = min(max(0, Date().timeIntervalSince(lastTick)), 30.0)
+            accumulatedPlayTime += delta
+        }
+        if accumulatedPlayTime >= scrobbleThreshold {
+            hasScrobbledCurrent = true
+            let listenedAt = Int(trackStartedAt.timeIntervalSince1970)
+            let mbids = currentMBIDs
+            Task { [weak self] in
+                await self?.scrobbleTrack(outgoing, listenedAt: listenedAt, mbids: mbids)
+            }
+        }
+    }
+
     private func handlePlaybackStateChange() {
         let playingNow = (player.playbackState == .playing)
+        let wasPausedForLong = pausedSince.map { Date().timeIntervalSince($0) >= 30 } ?? false
         isPlaying = playingNow
 
         if playingNow {
@@ -292,6 +322,11 @@ final class ScrobbleManager: ObservableObject {
             if !isKeepAliveActive {
                 try? keepAlive.start()
                 isKeepAliveActive = keepAlive.active
+            }
+            if wasPausedForLong, let track = currentTrack {
+                // ListenBrainz clears playing_now after inactivity; re-send on resume
+                hasSentPlayingNow = false
+                schedulePlayingNow(for: track)
             }
             refreshNowPlaying()
         } else {
@@ -398,7 +433,7 @@ final class ScrobbleManager: ObservableObject {
         }
 
         if let lastTick = lastTickDate {
-            let delta = min(max(0, now.timeIntervalSince(lastTick)), 5.0)
+            let delta = min(max(0, now.timeIntervalSince(lastTick)), 30.0)
             accumulatedPlayTime += delta
         }
         lastTickDate = now
@@ -466,6 +501,14 @@ final class ScrobbleManager: ObservableObject {
         }
     }
 
+    func sendPlayingNowManually() {
+        guard let track = currentTrack else { return }
+        let mbids = currentMBIDs
+        Task {
+            await sendPlayingNow(for: track, mbids: mbids)
+        }
+    }
+
     private func scrobbleTrack(_ track: TrackInfo, listenedAt: Int, mbids: MBIDMatch?) async {
         let token = userToken
         var resolvedMBIDs = mbids
@@ -481,6 +524,7 @@ final class ScrobbleManager: ObservableObject {
 
         do {
             try await client.submitListen(track: track, listenedAt: listenedAt, mbids: resolvedMBIDs, token: token)
+            incrementTodayCount(by: 1)
             let artTag = resolvedMBIDs?.releaseMBID != nil ? " [art linked]" : ""
             log(.scrobble, "\(track.artist) – \(track.title)\(artTag)")
             await flushPendingQueue()
@@ -508,15 +552,98 @@ final class ScrobbleManager: ObservableObject {
         isFlushingQueue = true
         defer { isFlushingQueue = false }
 
-        let batch = pendingQueue
-        do {
-            try await client.submitBatch(batch, token: token)
-            pendingQueue.removeAll()
-            saveQueue()
-            log(.scrobble, "Synced \(batch.count) queued listen(s) to ListenBrainz")
-        } catch {
-            log(.error, "Queue sync failed: \(error.localizedDescription)")
+        var remaining: [PendingListen] = []
+        var syncedCount = 0
+        let chunkSize = 50
+        let snapshot = pendingQueue
+
+        var index = 0
+        while index < snapshot.count {
+            let end = min(index + chunkSize, snapshot.count)
+            let chunk = Array(snapshot[index..<end])
+            do {
+                try await client.submitBatch(chunk, token: token)
+                syncedCount += chunk.count
+            } catch let ListenBrainzError.httpError(code, _) where code == 400 {
+                // One malformed listen shouldn't permanently jam the whole queue; retry individually.
+                for item in chunk {
+                    do {
+                        try await client.submitListen(
+                            track: item.track,
+                            listenedAt: item.listenedAt,
+                            mbids: item.mbids,
+                            token: token
+                        )
+                        syncedCount += 1
+                    } catch let ListenBrainzError.httpError(itemCode, body) where itemCode == 400 {
+                        log(.error, "Dropped invalid queued listen \(item.track.artist) – \(item.track.title): \(body)")
+                    } catch {
+                        remaining.append(item)
+                    }
+                }
+            } catch {
+                remaining.append(contentsOf: snapshot[index...])
+                log(.error, "Queue sync paused: \(error.localizedDescription)")
+                break
+            }
+            index = end
         }
+
+        pendingQueue = remaining
+        saveQueue()
+
+        if syncedCount > 0 {
+            incrementTodayCount(by: syncedCount)
+            log(.scrobble, "Synced \(syncedCount) queued listen(s) to ListenBrainz")
+        }
+    }
+
+    // MARK: - Daily Stats & Debug Log
+
+    private func todayDayKey() -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar.current
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: Date())
+    }
+
+    private func loadTodayCount() {
+        let defaults = UserDefaults.standard
+        let today = todayDayKey()
+        if defaults.string(forKey: Keys.scrobblesTodayDay) == today {
+            scrobblesToday = defaults.integer(forKey: Keys.scrobblesTodayCount)
+        } else {
+            scrobblesToday = 0
+            defaults.set(today, forKey: Keys.scrobblesTodayDay)
+            defaults.set(0, forKey: Keys.scrobblesTodayCount)
+        }
+    }
+
+    private func incrementTodayCount(by amount: Int) {
+        loadTodayCount()
+        scrobblesToday += amount
+        UserDefaults.standard.set(scrobblesToday, forKey: Keys.scrobblesTodayCount)
+    }
+
+    func clearActivityLog() {
+        activityLog.removeAll()
+    }
+
+    func formattedDebugLog() -> String {
+        let header = """
+        ListeningBox Debug Log
+        Version: \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
+        Keep-Alive Active: \(isKeepAliveActive)
+        Playing: \(isPlaying)
+        Connected User: \(connectedUsername.isEmpty ? "(none)" : connectedUsername)
+        Pending Queue: \(pendingQueue.count)
+        Scrobbles Today: \(scrobblesToday)
+        ---
+        """
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        let lines = activityLog.map { "[\(formatter.string(from: $0.timestamp))] [\($0.kind.rawValue)] \($0.message)" }
+        return header + "\n" + lines.joined(separator: "\n")
     }
 
     // MARK: - Persistence & Logging

@@ -62,12 +62,27 @@ struct ContentView: View {
 
             Spacer()
 
-            if !manager.connectedUsername.isEmpty {
-                Text(manager.connectedUsername)
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.accentColor.opacity(0.15), in: Capsule())
+            VStack(alignment: .trailing, spacing: 4) {
+                if !manager.connectedUsername.isEmpty,
+                   let profileURL = URL(string: "https://listenbrainz.org/user/\(manager.connectedUsername.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? manager.connectedUsername)") {
+                    Link(destination: profileURL) {
+                        HStack(spacing: 4) {
+                            Text(manager.connectedUsername)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption2)
+                        }
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                    }
+                }
+
+                if manager.scrobblesToday > 0 {
+                    Text("\(manager.scrobblesToday) today")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .padding()
@@ -232,14 +247,24 @@ struct ContentView: View {
             }
             .buttonStyle(.bordered)
 
-            if manager.currentTrack != nil && !manager.hasScrobbledCurrent {
+            if manager.currentTrack != nil {
                 Button {
-                    manager.scrobbleNowManually()
+                    manager.sendPlayingNowManually()
                 } label: {
-                    Image(systemName: "paperplane.fill")
+                    Image(systemName: "dot.radiowaves.left.and.right")
                 }
                 .buttonStyle(.bordered)
-                .accessibilityLabel("Scrobble Now")
+                .accessibilityLabel("Send Playing Now")
+
+                if !manager.hasScrobbledCurrent {
+                    Button {
+                        manager.scrobbleNowManually()
+                    } label: {
+                        Image(systemName: "paperplane.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Scrobble Now")
+                }
             }
         }
         .padding()
@@ -267,8 +292,18 @@ struct ContentView: View {
 
     private var activityLogCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Recent Activity")
-                .font(.headline)
+            HStack {
+                Text("Recent Activity")
+                    .font(.headline)
+                Spacer()
+                if !manager.activityLog.isEmpty {
+                    Button("Clear") {
+                        manager.clearActivityLog()
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
 
             if manager.activityLog.isEmpty {
                 Text("No activity yet.")

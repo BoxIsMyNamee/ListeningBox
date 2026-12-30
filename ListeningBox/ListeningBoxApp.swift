@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct ListeningBoxApp: App {
     @StateObject private var manager = ScrobbleManager.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -14,6 +15,11 @@ struct ListeningBoxApp: App {
                     }
                     if !manager.isMonitoring {
                         manager.startMonitoring(withKeepAlive: true)
+                    }
+                }
+                .onChange(of: scenePhase) { _, newPhase in
+                    if newPhase == .active {
+                        manager.handleSceneBecameActive()
                     }
                 }
         }

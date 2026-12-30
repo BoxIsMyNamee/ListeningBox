@@ -26,13 +26,16 @@ actor ListenBrainzClient {
     private let mbBaseURL = URL(string: "https://musicbrainz.org")!
     private let userAgent = "ListeningBox/1.0.0 (https://github.com/BoxIsMyNamee/ListeningBox)"
 
-    private var mbidCache: [String: MBIDMatch?] = [:]
+    private var mbidCache: [String: MBIDMatch] = [:]
+    private var negativeCache: Set<String> = []
+    private let maxCacheEntries = 500
 
     init() {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
         self.session = URLSession(configuration: config)
+        self.mbidCache = Self.loadDiskCache()
     }
 
     // MARK: - Token Validation
@@ -77,21 +80,58 @@ actor ListenBrainzClient {
         if let cached = mbidCache[cacheKey] {
             return cached
         }
+        if negativeCache.contains(cacheKey) {
+            return nil
+        }
 
         // 1. Authenticated ListenBrainz metadata lookup first (requires Token header since Dec 2025)
-        if let lbMatch = await lookupViaListenBrainz(track: track, token: token), lbMatch.releaseMBID != nil {
-            mbidCache[cacheKey] = lbMatch
+        let lbMatch = await lookupViaListenBrainz(track: track, token: token)
+        if let lbMatch, lbMatch.releaseMBID != nil {
+            storeInCache(key: cacheKey, match: lbMatch)
             return lbMatch
         }
 
         // 2. Single gentle fallback to MusicBrainz recording search (no retry hammering on 503)
         if let mbMatch = await lookupViaMusicBrainz(track: track), mbMatch.hasAnyMBID {
-            mbidCache[cacheKey] = mbMatch
+            storeInCache(key: cacheKey, match: mbMatch)
             return mbMatch
         }
 
-        mbidCache[cacheKey] = nil
+        // Preserve partial ListenBrainz match (e.g. recording_mbid/artist_mbids) if MusicBrainz was unavailable
+        if let lbMatch, lbMatch.hasAnyMBID {
+            storeInCache(key: cacheKey, match: lbMatch)
+            return lbMatch
+        }
+
+        negativeCache.insert(cacheKey)
         return nil
+    }
+
+    private func storeInCache(key: String, match: MBIDMatch) {
+        if mbidCache.count >= maxCacheEntries, let firstKey = mbidCache.keys.first {
+            mbidCache.removeValue(forKey: firstKey)
+        }
+        mbidCache[key] = match
+        Self.saveDiskCache(mbidCache)
+    }
+
+    private static var cacheFileURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("mbid_cache.json")
+    }
+
+    private static func loadDiskCache() -> [String: MBIDMatch] {
+        guard let data = try? Data(contentsOf: cacheFileURL),
+              let decoded = try? JSONDecoder().decode([String: MBIDMatch].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func saveDiskCache(_ cache: [String: MBIDMatch]) {
+        guard let data = try? JSONEncoder().encode(cache) else { return }
+        try? data.write(to: cacheFileURL, options: .atomic)
     }
 
     private func lookupViaListenBrainz(track: TrackInfo, token: String) async -> MBIDMatch? {

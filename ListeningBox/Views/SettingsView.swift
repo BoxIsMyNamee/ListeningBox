@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var isValidating = false
     @State private var validationMessage: String?
     @State private var validationSucceeded = false
+    @State private var copiedDebugLog = false
 
     private let sleepOptions = [0, 5, 10, 15, 30, 60]
 
@@ -97,6 +98,27 @@ struct SettingsView: View {
                     .padding(.vertical, 4)
                 } header: {
                     Text("Marvis Pro Integration")
+                }
+
+                Section {
+                    Button {
+                        UIPasteboard.general.string = manager.formattedDebugLog()
+                        copiedDebugLog = true
+                    } label: {
+                        Label(
+                            copiedDebugLog ? "Debug Log Copied" : "Copy Debug Log",
+                            systemImage: copiedDebugLog ? "checkmark" : "doc.on.doc"
+                        )
+                    }
+
+                    HStack {
+                        Text("Version")
+                        Spacer()
+                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Diagnostics")
                 }
             }
             .navigationTitle("Settings")
