@@ -4,3 +4,6 @@ Payload/
 *.ipa
 *.xcodeproj/
 DerivedData/
+
+__pycache__/
+*.pyc
