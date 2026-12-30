@@ -43,16 +43,16 @@ tell application "Music"
     if player state is stopped then
         return "STOPPED"
     end if
-    set st to (player state as string)
-    set pos to player position
-    set tr to current track
-    set tName to name of tr
-    set tArtist to artist of tr
-    set tAlbum to album of tr
-    set tDur to duration of tr
-    set tNum to track number of tr
-    set tId to persistent ID of tr
-    return st & tab & pos & tab & tDur & tab & tNum & tab & tId & tab & tArtist & tab & tName & tab & tAlbum
+    set pState to (player state as string)
+    set pPos to (player position as string)
+    set curTrack to current track
+    set tName to (name of curTrack as string)
+    set tArtist to (artist of curTrack as string)
+    set tAlbum to (album of curTrack as string)
+    set tDur to (duration of curTrack as string)
+    set tNum to (track number of curTrack as string)
+    set tId to (persistent ID of curTrack as string)
+    return pState & tab & pPos & tab & tDur & tab & tNum & tab & tId & tab & tArtist & tab & tName & tab & tAlbum
 end tell
 '''
 
