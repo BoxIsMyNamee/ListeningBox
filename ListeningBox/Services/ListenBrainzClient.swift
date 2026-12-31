@@ -426,11 +426,53 @@ actor ListenBrainzClient {
         try await postSubmitListens(listenType: "playing_now", payload: [entry], token: token)
     }
 
-    /// Clears ListeningBox's live `playing_now` entry on ListenBrainz so companion scrobblers
-    /// (such as live_scrobbler.py) know ListeningBox has yielded the floor.
-    func clearPlayingNow(token: String) async {
+    /// Clears ListeningBox's live `playing_now` entry on ListenBrainz ONLY if ListenBrainz
+    /// is still showing the track this device sent (preventing iPhone pauses from wiping
+    /// Mac ListeningBox or other scrobblers that already took over).
+    @discardableResult
+    func clearPlayingNow(
+        token: String,
+        username: String? = nil,
+        expectedArtist: String? = nil,
+        expectedTitle: String? = nil
+    ) async -> Bool {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
+
+        if let user = username?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !user.isEmpty,
+           let encodedUser = user.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
+            let checkURL = lbBaseURL.appendingPathComponent("1/user/\(encodedUser)/playing-now")
+            var checkReq = URLRequest(url: checkURL)
+            checkReq.httpMethod = "GET"
+            checkReq.setValue("Token \(trimmed)", forHTTPHeaderField: "Authorization")
+            checkReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+            if let (data, response) = try? await session.data(for: checkReq),
+               let http = response as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let payload = json["payload"] as? [String: Any],
+               let listens = payload["listens"] as? [[String: Any]] {
+                guard let first = listens.first,
+                      let tm = first["track_metadata"] as? [String: Any] else {
+                    return false
+                }
+                let addInfo = tm["additional_info"] as? [String: Any]
+                let owner = (addInfo?["submission_client"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !owner.isEmpty && owner.lowercased() != "listeningbox" {
+                    return false
+                }
+                if let expArtist = expectedArtist, let expTitle = expectedTitle {
+                    let activeArtist = (tm["artist_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let activeTitle = (tm["track_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if activeArtist.lowercased() != expArtist.lowercased() ||
+                       activeTitle.lowercased() != expTitle.lowercased() {
+                        return false
+                    }
+                }
+            }
+        }
 
         var request = URLRequest(url: lbBaseURL.appendingPathComponent("1/playing-now/delete"))
         request.httpMethod = "POST"
@@ -440,6 +482,7 @@ actor ListenBrainzClient {
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["submission_client": "ListeningBox"])
 
         _ = try? await session.data(for: request)
+        return true
     }
 
     func submitListen(track: TrackInfo, listenedAt: Int, mbids: MBIDMatch?, token: String) async throws {

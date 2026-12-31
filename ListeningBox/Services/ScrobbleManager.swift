@@ -161,8 +161,15 @@ final class ScrobbleManager: ObservableObject {
         if hasSentPlayingNow {
             hasSentPlayingNow = false
             let token = userToken
+            let user = username
+            let track = currentTrack
             Task { [weak self] in
-                await self?.client.clearPlayingNow(token: token)
+                await self?.client.clearPlayingNow(
+                    token: token,
+                    username: user,
+                    expectedArtist: track?.artist,
+                    expectedTitle: track?.title
+                )
             }
         }
         log(.info, reason)
@@ -366,9 +373,20 @@ final class ScrobbleManager: ObservableObject {
             }
             guard !Task.isCancelled, !self.isPlaying, self.hasSentPlayingNow else { return }
             let token = self.userToken
+            let user = self.username
+            let track = self.currentTrack
             self.hasSentPlayingNow = false
-            await self.client.clearPlayingNow(token: token)
-            self.log(.info, "Cleared Playing Now (paused)")
+            let cleared = await self.client.clearPlayingNow(
+                token: token,
+                username: user,
+                expectedArtist: track?.artist,
+                expectedTitle: track?.title
+            )
+            if cleared {
+                self.log(.info, "Cleared Playing Now (paused)")
+            } else {
+                self.log(.info, "Skipped clearing Playing Now (another device took over)")
+            }
         }
     }
 
