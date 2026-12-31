@@ -491,8 +491,6 @@ def main() -> int:
                 art_url = resolver.resolve(artist, track, album or None, release_mbid, recording_mbid)
 
                 assets: Dict[str, Any] = {"large_image": art_url}
-                if album:
-                    assets["large_text"] = clip(album)
 
                 timestamps: Dict[str, int] = {"start": current_start}
                 if isinstance(duration_ms, (int, float)) and duration_ms > 0:
@@ -500,9 +498,9 @@ def main() -> int:
 
                 last_activity = {
                     "type": 2,  # Listening
-                    "status_display_type": 1,  # Show artist in member list
-                    "details": clip(track),
-                    "state": clip(artist),
+                    "status_display_type": 2,  # Show details ("Artist - Track") in member list preview
+                    "details": clip(f"{artist} - {track}"),
+                    "state": clip(album if album else artist),
                     "assets": assets,
                     "timestamps": timestamps,
                 }
