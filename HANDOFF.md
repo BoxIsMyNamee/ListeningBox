@@ -60,7 +60,7 @@
   - **Profile card body:** `Track` (bold) / `Artist` / `Album` + live progress bar
   - **Clickable album art & track title:** opens `https://song.link/i/<itunes_track_id>` or `https://song.link/d/<deezer_track_id>`
   - **Never queries `musicbrainz.org`** (100% immune to MusicBrainz 503s / `No MBID` drops).
-  - **Album art fallback chain:** Cover Art Archive (`release_mbid` `front-500`) → ListenBrainz `caa_release_mbid` (`front-500`) → iTunes Search API (`600x600bb`) → Deezer Search API (`500x500`) → ListenBrainz logo fallback.
+  - **Album art fallback chain:** Custom album art overrides (`linux-companion/custom_art.json`, auto-refreshed from GitHub every 10 min + local `~/.config/listeningbox-rpc/custom_art.json`, e.g., `Elevator Music - underscores (DJ Set)`) → Cover Art Archive (`release_mbid` `front-500`) → ListenBrainz `caa_release_mbid` (`front-500`) → iTunes Search API (`600x600bb`) → Deezer Search API (`500x500`) → hosted dark grey music note placeholder (`linux-companion/placeholder.jpg`).
 - **Update / logs (run on Manjaro `harbor@BEANED`):**
   ```bash
   curl -fsSL https://raw.githubusercontent.com/BoxIsMyNamee/ListeningBox/main/linux-companion/discord_rpc_bridge.py -o ~/.local/bin/listeningbox_discord_rpc.py && \
@@ -75,3 +75,33 @@
   - Unit: `~/.config/systemd/user/live_scrobbler.service`
   - Web dashboard: `http://192.168.4.28:8765`
 - **Coordination:** Automatically yields to `YIELD_CLIENTS = {"listeningbox"}` (both iPhone and Mac) whenever ListenBrainz `playing-now` is active from ListeningBox, plus includes a 1-tap **Pause Mic / Resume Mic** button on `:8765`.
+
+---
+
+## 4. Windows 11 Desktop Widget (`listeningbox-widget.exe`)
+- **Binary:** Single self-contained 64-bit Windows GUI `.exe` (`~7.6 MB`, Go 1.24 + native Win32 + embedded WebView2 via `github.com/jchv/go-webview2`, `CGO_ENABLED=0`), zero admin/UAC required.
+- **Download (archived in repo):** `https://github.com/BoxIsMyNamee/ListeningBox/raw/main/windows-widget/listeningbox-widget.zip` (`windows-widget/listeningbox-widget.zip`)
+- **Source dir:** `/home/antigravity/lastfm-widget`
+  - `main.go` — STA COM init, single-instance mutex (`Local\LastFmDesktopWidgetMutex`), Per-Monitor DPI v2.
+  - `listenbrainz.go` — Keyless public ListenBrainz client: polls `/1/user/<username>/playing-now` (default `5s`), falls back to `/1/user/<username>/listens?count=1` when idle; extracts `caa_release_mbid` / `release_mbid`; preserves submitted `track_name`, `artist_name`, `release_name` verbatim for display.
+  - `applemusic.go` — Keyless Apple Music / iTunes lookup (`500`-entry in-memory cache keyed by track + `artist|album`):
+    - Pass 1: `Artist + Title` (`entity=song`, strictly requires both artist/soundtrack `CollectionName` + title match so wrong albums never leak).
+    - Pass 2: `Artist + Album` (`entity=song`, catches albums whose singles lack animated art).
+    - Pass 3: Deep loose static art digging (`Artist + Title` → `Artist` → `Title`) for mistagged OSTs / game soundtracks.
+    - Extracts 1:1 square `.m3u8` animated cover (`motionDetailSquare` / `<amp-ambient-video>` / `mvod.itunes.apple.com`) + `600x600bb` static art.
+  - `webui.go` + `widget.html` — Local loopback server (`127.0.0.1:0`) serving embedded `widget.html` + `hls.light.min.js` (no external CDN), plus `/proxy?u=...` allowlisted to Apple/MZStatic/Fastly/Akamai/Cover Art Archive hosts. Rewrites `.m3u8` & `#EXT-X-MAP` URIs and strips HEVC (`hvc1`/`hev1`) variants when H.264 (`avc1`) is present for native Windows 11 WebView2 playback.
+  - `widget.go` + `win32.go` + `render.go` — Frameless square Win32 window (`WS_POPUP | WS_EX_TOOLWINDOW | WS_EX_LAYERED`, Windows 11 `DWMWCP_ROUND` corners), system tray icon, right-click context menu, `WM_WINDOWPOSCHANGED` + 1s topmost watchdog (prevents UWP/Photos close from demoting Z-order), `HKCU\...\Run` user-level startup toggle, GDI fallback if WebView2 is unavailable.
+  - `config.go` + `settings.go` — Native Win32 Settings dialog; config persisted at `%APPDATA%\LastFmWidget\config.json` (or portable `config.json` next to `.exe`), WebView2 cache at `%APPDATA%\LastFmWidget\WebView2`, non-sensitive logs at `%APPDATA%\LastFmWidget\debug.log`.
+- **Art Fallback Chain:** Apple Music 1:1 animated cover (`.m3u8`, crossfaded over static) → iTunes `600x600bb` → Cover Art Archive `500px` (`caa_release_mbid` / `release_mbid`) → dark vinyl fallback.
+- **UI & Controls:**
+  - Full-width track title & artist (marquee auto-scroll if overflowing), no corner branding logo.
+  - **Hover-only top controls:** tight top-left `LIVE` pill (pulsing emerald dot), top-right **Pause/Resume Animation** button (when animated art is active), and top-right **Pin/Lock** button.
+  - **Pin/Unpin behavior:** Pinning locks drag/wheel-resize, enables `AlwaysOnTop`, and saves `(X, Y)` + `Locked` state across restarts; unpinning unlocks drag/resize and releases `AlwaysOnTop`.
+  - **Debounce:** Holds current live track across transient non-live blips (3 consecutive non-live polls for a different track / 2 for same track); `(offline)` only after 3 consecutive failed polls (never contradicting `LIVE`).
+  - **Active Schedule / Quiet Hours:** Configurable in Settings (days of week + start/end in local timezone, 12h or 24h). Outside active schedule, makes zero network calls and displays a clean `Quiet Hours` standby state.
+- **Build & Test:**
+  ```bash
+  go test -v ./...
+  GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+  GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-H=windowsgui -s -w" -o listeningbox-widget.exe .
+  ```
