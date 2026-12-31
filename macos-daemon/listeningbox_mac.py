@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 CONFIG_DIR = Path.home() / ".config" / "listeningbox"
 CONFIG_PATH = CONFIG_DIR / "config.json"
-CACHE_PATH = CONFIG_DIR / "mbid_cache.json"
+CACHE_PATH = CONFIG_DIR / "mbid_cache_v2.json"
 QUEUE_PATH = CONFIG_DIR / "pending_listens.json"
 
 LB_BASE = "https://api.listenbrainz.org"
@@ -162,6 +162,7 @@ class MBIDResolver:
                 had_transient = True
             elif match:
                 if match.get("release_mbid"):
+                    match = self._enrich_with_caa_release(match, token)
                     self._store(key, match)
                     return match
                 if partial_match is None:
@@ -175,6 +176,7 @@ class MBIDResolver:
                 had_transient = True
             elif match:
                 if match.get("release_mbid"):
+                    match = self._enrich_with_caa_release(match, token)
                     self._store(key, match)
                     return match
                 if partial_match is None:
@@ -186,15 +188,46 @@ class MBIDResolver:
         if status == "transient":
             had_transient = True
         elif mb_match:
+            mb_match = self._enrich_with_caa_release(mb_match, token)
             self._store(key, mb_match)
             return mb_match
 
         if partial_match:
+            partial_match = self._enrich_with_caa_release(partial_match, token)
             self._store(key, partial_match)
             return partial_match
 
         if not had_transient:
             self.negative_cache.add(key)
+        return None
+
+    def _enrich_with_caa_release(self, match: Dict[str, Any], token: str) -> Dict[str, Any]:
+        rec_mbid = match.get("recording_mbid")
+        if not rec_mbid:
+            return match
+        caa_mbid = self._resolve_caa_release_mbid(rec_mbid, token)
+        if caa_mbid:
+            updated = dict(match)
+            updated["release_mbid"] = caa_mbid
+            return updated
+        return match
+
+    def _resolve_caa_release_mbid(self, recording_mbid: str, token: str) -> Optional[str]:
+        url = (
+            f"{LB_BASE}/1/metadata/recording/?"
+            + urllib.parse.urlencode({"recording_mbids": recording_mbid, "inc": "release"})
+        )
+        code, data, _ = http_json("GET", url, headers={"Authorization": f"Token {token}"}, timeout=8.0)
+        if not (200 <= code < 300) or not isinstance(data, dict):
+            return None
+        entry = data.get(recording_mbid)
+        if not isinstance(entry, dict):
+            return None
+        rel = entry.get("release")
+        if isinstance(rel, dict):
+            caa = rel.get("caa_release_mbid")
+            if isinstance(caa, str) and caa:
+                return caa
         return None
 
     def _store(self, key: str, match: Dict[str, Any]) -> None:

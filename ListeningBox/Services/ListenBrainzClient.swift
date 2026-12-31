@@ -97,8 +97,9 @@ actor ListenBrainzClient {
         switch await lookupViaListenBrainz(artist: track.artist, title: track.title, release: track.album, token: token) {
         case .found(let match):
             if match.releaseMBID != nil {
-                storeInCache(key: cacheKey, match: match)
-                return match
+                let enriched = await enrichWithCAARelease(match, token: token)
+                storeInCache(key: cacheKey, match: enriched)
+                return enriched
             }
             bestPartialMatch = match
         case .notFound:
@@ -114,8 +115,9 @@ actor ListenBrainzClient {
             switch await lookupViaListenBrainz(artist: track.artist, title: track.title, release: nil, token: token) {
             case .found(let match):
                 if match.releaseMBID != nil {
-                    storeInCache(key: cacheKey, match: match)
-                    return match
+                    let enriched = await enrichWithCAARelease(match, token: token)
+                    storeInCache(key: cacheKey, match: enriched)
+                    return enriched
                 }
                 if bestPartialMatch == nil {
                     bestPartialMatch = match
@@ -134,8 +136,9 @@ actor ListenBrainzClient {
             switch await lookupViaListenBrainz(artist: track.artist, title: cleanedTitle, release: nil, token: token) {
             case .found(let match):
                 if match.releaseMBID != nil {
-                    storeInCache(key: cacheKey, match: match)
-                    return match
+                    let enriched = await enrichWithCAARelease(match, token: token)
+                    storeInCache(key: cacheKey, match: enriched)
+                    return enriched
                 }
                 if bestPartialMatch == nil {
                     bestPartialMatch = match
@@ -150,8 +153,9 @@ actor ListenBrainzClient {
         // 2. Single gentle fallback to MusicBrainz recording search (using cleaned title & normalized release query)
         switch await lookupViaMusicBrainz(track: track, searchTitle: cleanedTitle.isEmpty ? track.title : cleanedTitle) {
         case .found(let match) where match.hasAnyMBID:
-            storeInCache(key: cacheKey, match: match)
-            return match
+            let enriched = await enrichWithCAARelease(match, token: token)
+            storeInCache(key: cacheKey, match: enriched)
+            return enriched
         case .found, .notFound:
             break
         case .transientError:
@@ -160,8 +164,9 @@ actor ListenBrainzClient {
 
         // Preserve partial ListenBrainz match (e.g. recording_mbid/artist_mbids) if MusicBrainz failed or found nothing
         if let partial = bestPartialMatch, partial.hasAnyMBID {
-            storeInCache(key: cacheKey, match: partial)
-            return partial
+            let enriched = await enrichWithCAARelease(partial, token: token)
+            storeInCache(key: cacheKey, match: enriched)
+            return enriched
         }
 
         // Only negative-cache when no lookup encountered a transient error (503/429/network failure)
@@ -169,6 +174,62 @@ actor ListenBrainzClient {
             negativeCache.insert(cacheKey)
         }
         return nil
+    }
+
+    /// Queries ListenBrainz `/1/metadata/recording/?inc=release` to prefer `caa_release_mbid`
+    /// (the release pressing that actually has Cover Art Archive artwork uploaded) over a sibling
+    /// pressing whose CAA endpoint returns 404.
+    private func enrichWithCAARelease(_ match: MBIDMatch, token: String) async -> MBIDMatch {
+        guard let recordingMBID = match.recordingMBID, !recordingMBID.isEmpty else {
+            return match
+        }
+        if let caaReleaseMBID = await resolveCAAReleaseMBID(for: recordingMBID, token: token) {
+            return MBIDMatch(
+                recordingMBID: match.recordingMBID,
+                releaseMBID: caaReleaseMBID,
+                artistMBIDs: match.artistMBIDs
+            )
+        }
+        return match
+    }
+
+    private func resolveCAAReleaseMBID(for recordingMBID: String, token: String) async -> String? {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        var components = URLComponents(url: lbBaseURL.appendingPathComponent("1/metadata/recording/"), resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "recording_mbids", value: recordingMBID),
+            URLQueryItem(name: "inc", value: "release")
+        ]
+        guard let url = components?.url else { return nil }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Token \(trimmed)", forHTTPHeaderField: "Authorization")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+
+            struct RecordingMetadataEntry: Decodable {
+                struct ReleaseInfo: Decodable {
+                    let caa_release_mbid: String?
+                }
+                let release: ReleaseInfo?
+            }
+
+            let decoded = try JSONDecoder().decode([String: RecordingMetadataEntry].self, from: data)
+            if let caa = decoded[recordingMBID]?.release?.caa_release_mbid, !caa.isEmpty {
+                return caa
+            }
+            return nil
+        } catch {
+            return nil
+        }
     }
 
     private func storeInCache(key: String, match: MBIDMatch) {
@@ -182,7 +243,7 @@ actor ListenBrainzClient {
     private static var cacheFileURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("mbid_cache.json")
+        return dir.appendingPathComponent("mbid_cache_v2.json")
     }
 
     private static func loadDiskCache() -> [String: MBIDMatch] {
