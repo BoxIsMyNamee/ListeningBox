@@ -14,6 +14,14 @@
       "tintColor": "eb734b",
       "versions": [
         {
+          "version": "1.0.15",
+          "date": "2026-12-31T06:00:06Z",
+          "size": 276040,
+          "downloadURL": "https://github.com/BoxIsMyNamee/ListeningBox/releases/download/v1.0.15/ListeningBox.ipa",
+          "localizedDescription": "Fix ScrobbleManager property name (connectedUsername) in clearPlayingNow calls",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.13",
           "date": "2026-12-31T04:57:09Z",
           "size": 271531,
@@ -63,11 +71,11 @@
         }
       ],
       "appPermissions": {},
-      "version": "1.0.13",
-      "versionDate": "2026-12-31T04:57:09Z",
-      "versionDescription": "Prefer ListenBrainz caa_release_mbid for cover art on iOS and macOS",
-      "size": 271531,
-      "downloadURL": "https://github.com/BoxIsMyNamee/ListeningBox/releases/download/v1.0.13/ListeningBox.ipa"
+      "version": "1.0.15",
+      "versionDate": "2026-12-31T06:00:06Z",
+      "versionDescription": "Fix ScrobbleManager property name (connectedUsername) in clearPlayingNow calls",
+      "size": 276040,
+      "downloadURL": "https://github.com/BoxIsMyNamee/ListeningBox/releases/download/v1.0.15/ListeningBox.ipa"
     }
   ]
 }
