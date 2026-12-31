@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ListeningBox Widget</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #141418;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: default;
+  }
+
+  #root {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: radial-gradient(circle at 30% 20%, #262432 0%, #141418 75%);
+  }
+
+  /* Subtle 1px inner highlight border */
+  #root::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    transition: border-color 180ms ease;
+    z-index: 30;
+  }
+  #root:hover::after {
+    border-color: rgba(255, 255, 255, 0.26);
+  }
+
+  /* Dark vinyl fallback when no album art */
+  #vinyl {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding-bottom: 12%;
+    z-index: 1;
+  }
+  .vinyl-disc {
+    width: 72%;
+    height: 72%;
+    border-radius: 50%;
+    background:
+      radial-gradient(circle at center, #121216 0 7%, #eb743b 7.5% 34%, #1a1a20 34.5% 36%, #141419 36.5% 100%);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255,255,255,0.06);
+    position: relative;
+  }
+  .vinyl-disc::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: repeating-radial-gradient(circle at center, transparent 0 3px, rgba(255,255,255,0.025) 3.5px 4px);
+  }
+
+  /* Static album art */
+  #cover-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0;
+    transition: opacity 280ms ease;
+    z-index: 2;
+    pointer-events: none;
+  }
+  #cover-img.visible { opacity: 1; }
+
+  /* Animated Apple Music cover video */
+  #cover-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0;
+    transition: opacity 420ms ease;
+    z-index: 3;
+    pointer-events: none;
+  }
+  #cover-video.visible { opacity: 1; }
+
+  /* Bottom gradient scrim */
+  #scrim {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 58%;
+    background: linear-gradient(
+      to bottom,
+      rgba(10, 10, 14, 0) 0%,
+      rgba(10, 10, 14, 0.28) 42%,
+      rgba(10, 10, 14, 0.88) 100%
+    );
+    z-index: 10;
+    pointer-events: none;
+    transition: opacity 180ms ease;
+  }
+  #root.hover-only #scrim,
+  #root.hover-only #meta {
+    opacity: 0;
+  }
+  #root.hover-only:hover #scrim,
+  #root.hover-only:hover #meta,
+  #root.force-overlay #scrim,
+  #root.force-overlay #meta {
+    opacity: 1;
+  }
+
+  /* Top-left LIVE pill (hover only) */
+  #live-pill {
+    position: absolute;
+    top: max(10px, 4.5%);
+    left: max(10px, 4.5%);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px 3px 6px;
+    border-radius: 999px;
+    background: rgba(14, 14, 18, 0.72);
+    backdrop-filter: blur(6px);
+    color: #ebfaf0;
+    font-size: clamp(9px, 4.2vw, 12px);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    z-index: 20;
+    opacity: 0;
+    transition: opacity 160ms ease;
+    pointer-events: none;
+  }
+  #live-pill.paused {
+    padding: 5px;
+    gap: 0;
+  }
+  #live-pill.paused .live-label { display: none; }
+  #root:hover #live-pill.show-on-hover { opacity: 1; }
+
+  .live-dot {
+    width: clamp(6px, 2.8vw, 8px);
+    height: clamp(6px, 2.8vw, 8px);
+    border-radius: 50%;
+    background: #4ade80;
+    box-shadow: 0 0 6px rgba(74, 222, 128, 0.75);
+    animation: pulse 1.8s ease-in-out infinite;
+    flex-shrink: 0;
+  }
+  #live-pill.paused .live-dot {
+    background: #a0a0aa;
+    box-shadow: none;
+    animation: none;
+  }
+  @keyframes pulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(0.84); opacity: 0.72; }
+  }
+
+  /* Top-right controls (hover only) */
+  #top-right-controls {
+    position: absolute;
+    top: max(10px, 4.5%);
+    right: max(10px, 4.5%);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    z-index: 25;
+    opacity: 0;
+    transition: opacity 160ms ease;
+  }
+  #root:hover #top-right-controls { opacity: 1; }
+
+  .icon-btn {
+    width: clamp(22px, 10vw, 30px);
+    height: clamp(22px, 10vw, 30px);
+    border: none;
+    border-radius: 50%;
+    background: rgba(14, 14, 18, 0.72);
+    backdrop-filter: blur(6px);
+    color: #e1e4ec;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 160ms ease, transform 160ms ease;
+    outline: none;
+  }
+  .icon-btn:hover { transform: scale(1.06); }
+
+  #anim-btn { display: none; }
+  #anim-btn.has-motion { display: flex; }
+  #anim-btn svg { width: 52%; height: 52%; }
+
+  #pin-btn.locked {
+    background: rgba(235, 116, 59, 0.92);
+    color: #ffffff;
+  }
+  #pin-btn svg {
+    width: 56%;
+    height: 56%;
+    transition: transform 180ms ease;
+    transform: rotate(35deg);
+  }
+  #pin-btn.locked svg {
+    transform: rotate(0deg);
+  }
+
+  /* Bottom track metadata — full width now that bottom-right logo is removed */
+  #meta {
+    position: absolute;
+    left: max(12px, 6%);
+    right: max(12px, 6%);
+    bottom: max(10px, 5.5%);
+    z-index: 15;
+    pointer-events: none;
+    transition: opacity 180ms ease;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .marquee-wrap {
+    overflow: hidden;
+    white-space: nowrap;
+    width: 100%;
+  }
+  .marquee-inner {
+    display: inline-block;
+    white-space: nowrap;
+    will-change: transform;
+  }
+  .marquee-inner.scrolling {
+    animation: marquee var(--dur, 10s) linear infinite;
+  }
+  @keyframes marquee {
+    0%, 18% { transform: translateX(0); }
+    100% { transform: translateX(calc(-1 * var(--dist, 0px))); }
+  }
+
+  #title {
+    color: #ffffff;
+    font-size: clamp(13px, 7vw, 22px);
+    font-weight: 700;
+    line-height: 1.22;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+  }
+  #artist {
+    color: #d0d4de;
+    font-size: clamp(11px, 5.5vw, 17px);
+    font-weight: 400;
+    line-height: 1.24;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+  }
+</style>
+</head>
+<body>
+<div id="root">
+  <div id="vinyl"><div class="vinyl-disc"></div></div>
+  <img id="cover-img" alt="">
+  <video id="cover-video" autoplay loop muted playsinline></video>
+  <div id="scrim"></div>
+
+  <div id="live-pill">
+    <span class="live-dot"></span>
+    <span class="live-label">LIVE</span>
+  </div>
+
+  <div id="top-right-controls">
+    <button id="anim-btn" class="icon-btn" title="Pause animation">
+      <svg id="anim-icon-pause" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M6 5h4v14H6zm8 0h4v14h-4z"/>
+      </svg>
+      <svg id="anim-icon-play" viewBox="0 0 24 24" fill="currentColor" style="display:none">
+        <path d="M8 5v14l11-7z"/>
+      </svg>
+    </button>
+    <button id="pin-btn" class="icon-btn" title="Pin / Lock position">
+      <svg viewBox="0 0 24 24" fill="currentColor">
+        <path d="M16 3a1 1 0 0 1 1 1v1.2a2 2 0 0 1-.59 1.41L15 8v4l2.3 2.3a1 1 0 0 1-.71 1.7H13v5a1 1 0 1 1-2 0v-5H7.41a1 1 0 0 1-.71-1.7L9 12V8L7.59 6.61A2 2 0 0 1 7 5.2V4a1 1 0 0 1 1-1h8z"/>
+      </svg>
+    </button>
+  </div>
+
+  <div id="meta">
+    <div class="marquee-wrap"><span id="title" class="marquee-inner">ListeningBox Widget</span></div>
+    <div class="marquee-wrap"><span id="artist" class="marquee-inner">Double-click to set up</span></div>
+  </div>
+</div>
+
+<script src="/hls.light.min.js"></script>
+<script>
+(function() {
+  const root = document.getElementById('root');
+  const coverImg = document.getElementById('cover-img');
+  const coverVideo = document.getElementById('cover-video');
+  const livePill = document.getElementById('live-pill');
+  const pinBtn = document.getElementById('pin-btn');
+  const animBtn = document.getElementById('anim-btn');
+  const iconPause = document.getElementById('anim-icon-pause');
+  const iconPlay = document.getElementById('anim-icon-play');
+  const titleEl = document.getElementById('title');
+  const artistEl = document.getElementById('artist');
+
+  let hls = null;
+  let currentImageURL = '';
+  let currentMotionURL = '';
+  let pendingMotionURL = '';
+  let animPaused = false;
+  let lastTitle = '';
+  let lastArtist = '';
+
+  function post(msg) {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(msg);
+    }
+  }
+
+  function updateAnimButton() {
+    animBtn.classList.toggle('has-motion', !!pendingMotionURL);
+    iconPause.style.display = animPaused ? 'none' : 'block';
+    iconPlay.style.display = animPaused ? 'block' : 'none';
+    animBtn.title = animPaused ? 'Resume animation' : 'Pause animation';
+  }
+
+  function stopVideo() {
+    coverVideo.classList.remove('visible');
+    if (hls) {
+      try { hls.destroy(); } catch (_) {}
+      hls = null;
+    }
+    coverVideo.removeAttribute('src');
+    try { coverVideo.load(); } catch (_) {}
+    currentMotionURL = '';
+  }
+
+  function playMotion(proxyURL) {
+    pendingMotionURL = proxyURL || '';
+    updateAnimButton();
+    if (!proxyURL) {
+      stopVideo();
+      return;
+    }
+    if (animPaused) {
+      if (proxyURL !== currentMotionURL) {
+        stopVideo();
+      } else {
+        try { coverVideo.pause(); } catch (_) {}
+      }
+      return;
+    }
+    if (proxyURL === currentMotionURL) {
+      if (coverVideo.paused) {
+        coverVideo.play().catch(() => {});
+      }
+      return;
+    }
+    stopVideo();
+    currentMotionURL = proxyURL;
+
+    coverVideo.onplaying = () => {
+      if (!animPaused) {
+        coverVideo.classList.add('visible');
+      }
+    };
+    coverVideo.onerror = () => {
+      coverVideo.classList.remove('visible');
+    };
+
+    if (window.Hls && window.Hls.isSupported()) {
+      hls = new Hls({
+        enableWorker: false,
+        lowLatencyMode: false,
+        startLevel: -1,
+        capLevelToPlayerSize: true,
+        maxBufferLength: 12,
+      });
+      hls.loadSource(proxyURL);
+      hls.attachMedia(coverVideo);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (!animPaused) {
+          coverVideo.play().catch(() => {});
+        }
+      });
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (data && data.fatal) {
+          post('log:hls:' + (data.type || '') + ':' + (data.details || ''));
+          stopVideo();
+        }
+      });
+    } else if (coverVideo.canPlayType('application/vnd.apple.mpegurl')) {
+      coverVideo.src = proxyURL;
+      if (!animPaused) {
+        coverVideo.play().catch(() => {});
+      }
+    }
+  }
+
+  function setMarquee(el, text) {
+    el.classList.remove('scrolling');
+    el.textContent = text;
+    requestAnimationFrame(() => {
+      const parentW = el.parentElement.clientWidth;
+      const textW = el.scrollWidth;
+      if (textW > parentW + 2) {
+        const gap = 36;
+        const dist = textW + gap;
+        el.innerHTML = '';
+        const s1 = document.createElement('span');
+        s1.textContent = text;
+        s1.style.paddingRight = gap + 'px';
+        const s2 = document.createElement('span');
+        s2.textContent = text;
+        el.appendChild(s1);
+        el.appendChild(s2);
+        el.style.setProperty('--dist', dist + 'px');
+        el.style.setProperty('--dur', Math.max(6, dist / 28) + 's');
+        el.classList.add('scrolling');
+      }
+    });
+  }
+
+  window.updateWidgetState = function(state) {
+    if (!state) return;
+
+    root.classList.toggle('hover-only', !!state.hoverOnly);
+    root.classList.toggle('force-overlay', !!state.forceOverlay);
+    pinBtn.classList.toggle('locked', !!state.locked);
+
+    if (state.hasTrack) {
+      livePill.classList.add('show-on-hover');
+      livePill.classList.toggle('paused', !state.isLive);
+    } else {
+      livePill.classList.remove('show-on-hover');
+    }
+
+    if (state.title !== lastTitle) {
+      lastTitle = state.title || '';
+      setMarquee(titleEl, lastTitle);
+    }
+    if (state.artist !== lastArtist) {
+      lastArtist = state.artist || '';
+      setMarquee(artistEl, lastArtist);
+    }
+
+    const imgURL = state.imageURL || '';
+    if (imgURL !== currentImageURL) {
+      currentImageURL = imgURL;
+      if (imgURL) {
+        coverImg.onload = () => coverImg.classList.add('visible');
+        coverImg.onerror = () => coverImg.classList.remove('visible');
+        coverImg.src = imgURL;
+      } else {
+        coverImg.classList.remove('visible');
+        coverImg.removeAttribute('src');
+      }
+    }
+
+    playMotion(state.motionURL || '');
+  };
+
+  // Pause / resume animation button (hover-only, top-right next to pin)
+  animBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+  animBtn.addEventListener('dblclick', (e) => e.stopPropagation());
+  animBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    animPaused = !animPaused;
+    updateAnimButton();
+    if (animPaused) {
+      try { coverVideo.pause(); } catch (_) {}
+    } else if (pendingMotionURL) {
+      playMotion(pendingMotionURL);
+    }
+  });
+
+  // Pin button click
+  pinBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+  pinBtn.addEventListener('dblclick', (e) => e.stopPropagation());
+  pinBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    post('toggleLock');
+  });
+
+  // Native drag on left mouse down
+  root.addEventListener('mousedown', (e) => {
+    if (e.button === 0) {
+      post('drag');
+    }
+  });
+
+  // Right-click opens native Win32 menu
+  window.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    post('menu');
+  });
+
+  // Double-click opens ListenBrainz profile (or Settings)
+  root.addEventListener('dblclick', () => {
+    post('open');
+  });
+
+  // Mouse wheel resizes square
+  window.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    post(e.deltaY < 0 ? 'wheel:up' : 'wheel:down');
+  }, { passive: false });
+
+  // Recompute marquee on resize
+  window.addEventListener('resize', () => {
+    if (lastTitle) setMarquee(titleEl, lastTitle);
+    if (lastArtist) setMarquee(artistEl, lastArtist);
+  });
+
+  post('ready');
+})();
+</script>
+</body>
+</html>
