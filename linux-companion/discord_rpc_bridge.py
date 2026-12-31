@@ -41,10 +41,13 @@ DEEZER_SEARCH = "https://api.deezer.com/search"
 # Same public Discord Application ID used by Vencord's MusicRichPresence
 DEFAULT_CLIENT_ID = "1108588077900898414"
 FALLBACK_ART_URL = "https://raw.githubusercontent.com/BoxIsMyNamee/ListeningBox/main/linux-companion/placeholder.jpg"
+CUSTOM_ART_URL = "https://raw.githubusercontent.com/BoxIsMyNamee/ListeningBox/main/linux-companion/custom_art.json"
+CUSTOM_ART_REFRESH_SECS = 600.0
 
 USER_AGENT = "ListeningBox-DiscordRPC/1.0 (https://github.com/BoxIsMyNamee/ListeningBox)"
 CACHE_DIR = Path.home() / ".config" / "listeningbox-rpc"
 ART_CACHE_PATH = CACHE_DIR / "art_cache_v2.json"
+LOCAL_CUSTOM_ART_PATH = CACHE_DIR / "custom_art.json"
 MAX_ART_CACHE = 1000
 
 RUNNING = True
@@ -109,6 +112,58 @@ class ArtResolver:
     def __init__(self, lb_token: Optional[str] = None) -> None:
         self.lb_token = lb_token
         self.cache: Dict[str, Dict[str, Optional[str]]] = self._load_cache()
+        self.custom_albums: Dict[str, str] = {}
+        self.custom_artist_albums: Dict[str, str] = {}
+        self._custom_art_loaded_at: float = 0.0
+        self._refresh_custom_art(force=True)
+
+    def _refresh_custom_art(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and (now - self._custom_art_loaded_at) < CUSTOM_ART_REFRESH_SECS:
+            return
+        self._custom_art_loaded_at = now
+        albums: Dict[str, str] = {}
+        artist_albums: Dict[str, str] = {}
+
+        # 1. Remote manifest from BoxIsMyNamee/ListeningBox (auto-picks up newly added covers)
+        code, remote = http_get_json(CUSTOM_ART_URL, timeout=6.0)
+        if 200 <= code < 300 and isinstance(remote, dict):
+            for k, v in (remote.get("albums") or {}).items():
+                if isinstance(k, str) and isinstance(v, str) and v:
+                    albums[k.strip().lower()] = v.strip()
+            for k, v in (remote.get("artist_albums") or {}).items():
+                if isinstance(k, str) and isinstance(v, str) and v:
+                    artist_albums[k.strip().lower()] = v.strip()
+
+        # 2. Optional local overrides (~/.config/listeningbox-rpc/custom_art.json) take precedence
+        try:
+            if LOCAL_CUSTOM_ART_PATH.exists():
+                local = json.loads(LOCAL_CUSTOM_ART_PATH.read_text(encoding="utf-8"))
+                if isinstance(local, dict):
+                    for k, v in (local.get("albums") or {}).items():
+                        if isinstance(k, str) and isinstance(v, str) and v:
+                            albums[k.strip().lower()] = v.strip()
+                    for k, v in (local.get("artist_albums") or {}).items():
+                        if isinstance(k, str) and isinstance(v, str) and v:
+                            artist_albums[k.strip().lower()] = v.strip()
+        except Exception:
+            pass
+
+        if albums or artist_albums:
+            self.custom_albums = albums
+            self.custom_artist_albums = artist_albums
+
+    def _match_custom_art(self, artist: str, album: Optional[str]) -> Optional[str]:
+        if not album:
+            return None
+        self._refresh_custom_art()
+        alb_l = album.strip().lower()
+        art_l = artist.strip().lower()
+        if f"{art_l}|{alb_l}" in self.custom_artist_albums:
+            return self.custom_artist_albums[f"{art_l}|{alb_l}"]
+        if alb_l in self.custom_albums:
+            return self.custom_albums[alb_l]
+        return None
 
     def _load_cache(self) -> Dict[str, Dict[str, Optional[str]]]:
         try:
@@ -144,17 +199,18 @@ class ArtResolver:
         release_mbid: Optional[str],
         recording_mbid: Optional[str],
     ) -> Tuple[str, Optional[str]]:
+        custom_url = self._match_custom_art(artist, album)
         key = f"{artist.lower()}|{track.lower()}|{(album or '').lower()}|{release_mbid or ''}"
         cached = self.cache.get(key)
         if isinstance(cached, dict):
-            return (cached.get("art") or FALLBACK_ART_URL), cached.get("song_link")
+            return (custom_url or cached.get("art") or FALLBACK_ART_URL), cached.get("song_link")
 
-        art_url: Optional[str] = None
-        art_source: Optional[str] = None
+        art_url: Optional[str] = custom_url
+        art_source: Optional[str] = "custom_art" if custom_url else None
         song_link: Optional[str] = None
 
         # 1. Cover Art Archive via release_mbid
-        if release_mbid:
+        if not art_url and release_mbid:
             caa_url = f"{CAA_BASE}/release/{release_mbid}/front-500"
             if url_exists(caa_url):
                 art_url = caa_url
