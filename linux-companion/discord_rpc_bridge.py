@@ -44,7 +44,7 @@ FALLBACK_ART_URL = "https://raw.githubusercontent.com/metabrainz/listenbrainz-se
 
 USER_AGENT = "ListeningBox-DiscordRPC/1.0 (https://github.com/BoxIsMyNamee/ListeningBox)"
 CACHE_DIR = Path.home() / ".config" / "listeningbox-rpc"
-ART_CACHE_PATH = CACHE_DIR / "art_cache.json"
+ART_CACHE_PATH = CACHE_DIR / "art_cache_v2.json"
 MAX_ART_CACHE = 1000
 
 RUNNING = True
@@ -108,9 +108,9 @@ def url_exists(url: str, timeout: float = 5.0) -> bool:
 class ArtResolver:
     def __init__(self, lb_token: Optional[str] = None) -> None:
         self.lb_token = lb_token
-        self.cache: Dict[str, Optional[str]] = self._load_cache()
+        self.cache: Dict[str, Dict[str, Optional[str]]] = self._load_cache()
 
-    def _load_cache(self) -> Dict[str, Optional[str]]:
+    def _load_cache(self) -> Dict[str, Dict[str, Optional[str]]]:
         try:
             if ART_CACHE_PATH.exists():
                 data = json.loads(ART_CACHE_PATH.read_text(encoding="utf-8"))
@@ -129,11 +129,11 @@ class ArtResolver:
         except Exception:
             pass
 
-    def _store(self, key: str, url: Optional[str]) -> None:
+    def _store(self, key: str, art_url: Optional[str], song_link: Optional[str]) -> None:
         if len(self.cache) >= MAX_ART_CACHE:
             oldest = next(iter(self.cache))
             self.cache.pop(oldest, None)
-        self.cache[key] = url
+        self.cache[key] = {"art": art_url, "song_link": song_link}
         self._save_cache()
 
     def resolve(
@@ -143,46 +143,56 @@ class ArtResolver:
         album: Optional[str],
         release_mbid: Optional[str],
         recording_mbid: Optional[str],
-    ) -> str:
+    ) -> Tuple[str, Optional[str]]:
         key = f"{artist.lower()}|{track.lower()}|{(album or '').lower()}|{release_mbid or ''}"
-        if key in self.cache:
-            return self.cache[key] or FALLBACK_ART_URL
+        cached = self.cache.get(key)
+        if isinstance(cached, dict):
+            return (cached.get("art") or FALLBACK_ART_URL), cached.get("song_link")
+
+        art_url: Optional[str] = None
+        art_source: Optional[str] = None
+        song_link: Optional[str] = None
 
         # 1. Cover Art Archive via release_mbid
         if release_mbid:
             caa_url = f"{CAA_BASE}/release/{release_mbid}/front-500"
             if url_exists(caa_url):
-                log(f"Art hit [CAA release_mbid]: {artist} - {track}")
-                self._store(key, caa_url)
-                return caa_url
+                art_url = caa_url
+                art_source = "CAA release_mbid"
 
         # 2. ListenBrainz /1/metadata/recording/?inc=release -> caa_release_mbid
-        if recording_mbid:
+        if not art_url and recording_mbid:
             caa_mbid = self._lookup_lb_caa_release(recording_mbid)
             if caa_mbid and caa_mbid != release_mbid:
                 caa_url = f"{CAA_BASE}/release/{caa_mbid}/front-500"
                 if url_exists(caa_url):
-                    log(f"Art hit [LB caa_release_mbid]: {artist} - {track}")
-                    self._store(key, caa_url)
-                    return caa_url
+                    art_url = caa_url
+                    art_source = "LB caa_release_mbid"
 
-        # 3. iTunes Search API (song search, then album search)
-        itunes_url = self._lookup_itunes(artist, track, album)
-        if itunes_url:
-            log(f"Art hit [iTunes]: {artist} - {track}")
-            self._store(key, itunes_url)
-            return itunes_url
+        # 3. iTunes Search API (gives 600x600 art + direct song.link/i/<trackId>)
+        it_art, it_link = self._lookup_itunes(artist, track, album)
+        if it_link:
+            song_link = it_link
+        if not art_url and it_art:
+            art_url = it_art
+            art_source = "iTunes"
 
-        # 4. Deezer Search API (free, no key, great indie/electronic coverage)
-        deezer_url = self._lookup_deezer(artist, track, album)
-        if deezer_url:
-            log(f"Art hit [Deezer]: {artist} - {track}")
-            self._store(key, deezer_url)
-            return deezer_url
+        # 4. Deezer Search API (fallback for art and/or song.link/d/<trackId>)
+        if not art_url or not song_link:
+            dz_art, dz_link = self._lookup_deezer(artist, track, album)
+            if not song_link and dz_link:
+                song_link = dz_link
+            if not art_url and dz_art:
+                art_url = dz_art
+                art_source = "Deezer"
 
-        log(f"Art miss (using fallback): {artist} - {track}")
-        self._store(key, None)
-        return FALLBACK_ART_URL
+        if art_source:
+            log(f"Art hit [{art_source}]: {artist} - {track}" + (f" | {song_link}" if song_link else ""))
+        else:
+            log(f"Art miss (using fallback): {artist} - {track}" + (f" | {song_link}" if song_link else ""))
+
+        self._store(key, art_url, song_link)
+        return (art_url or FALLBACK_ART_URL), song_link
 
     def _lookup_lb_caa_release(self, recording_mbid: str) -> Optional[str]:
         url = (
@@ -202,19 +212,24 @@ class ArtResolver:
                     return caa
         return None
 
-    def _lookup_itunes(self, artist: str, track: str, album: Optional[str]) -> Optional[str]:
+    def _lookup_itunes(
+        self, artist: str, track: str, album: Optional[str]
+    ) -> Tuple[Optional[str], Optional[str]]:
         clean_track = clean_query_text(track)
         clean_album = clean_query_text(album) if album else ""
         artist_l = artist.lower()
         primary_artist = re.split(r"\s*(?:&|,|feat\.?|ft\.?|x)\s*", artist_l, maxsplit=1)[0].strip()
 
-        # 3a. Album search first when album is present (much higher hit rate for tracks with many features)
-        queries: List[Tuple[str, str]] = []
+        # Search song first so we get an exact song.link/i/<trackId> URL; fall back to album
+        queries: List[Tuple[str, str]] = [
+            (f"{artist} {clean_track}", "song"),
+        ]
+        if primary_artist and primary_artist != artist_l:
+            queries.append((f"{primary_artist} {clean_track}", "song"))
         if clean_album:
             queries.append((f"{artist} {clean_album}", "album"))
-        queries.append((f"{artist} {clean_track}", "song"))
-        if primary_artist and primary_artist != artist_l and clean_album:
-            queries.append((f"{primary_artist} {clean_album}", "album"))
+            if primary_artist and primary_artist != artist_l:
+                queries.append((f"{primary_artist} {clean_album}", "album"))
 
         for term, entity in queries:
             url = f"{ITUNES_SEARCH}?{urllib.parse.urlencode({'term': term, 'entity': entity, 'limit': 5})}"
@@ -224,8 +239,6 @@ class ArtResolver:
             results = data.get("results") or []
             for item in results:
                 art = item.get("artworkUrl100")
-                if not art:
-                    continue
                 res_artist = (item.get("artistName") or "").lower()
                 res_album = (item.get("collectionName") or "").lower()
                 res_track = (item.get("trackName") or "").lower()
@@ -237,19 +250,29 @@ class ArtResolver:
                 )
                 if not artist_ok:
                     continue
-                if entity == "album" and clean_album:
-                    if clean_album.lower() in res_album or res_album in clean_album.lower():
-                        return art.replace("100x100bb", "600x600bb")
-                elif entity == "song":
+                if entity == "song":
                     if (
                         clean_track.lower() in res_track
                         or res_track in clean_track.lower()
                         or (clean_album and clean_album.lower() in res_album)
                     ):
-                        return art.replace("100x100bb", "600x600bb")
-        return None
+                        art_hi = art.replace("100x100bb", "600x600bb") if art else None
+                        tid = item.get("trackId")
+                        link = f"https://song.link/i/{tid}" if tid else None
+                        if art_hi or link:
+                            return art_hi, link
+                elif entity == "album" and clean_album:
+                    if clean_album.lower() in res_album or res_album in clean_album.lower():
+                        art_hi = art.replace("100x100bb", "600x600bb") if art else None
+                        cid = item.get("collectionId")
+                        link = f"https://album.link/i/{cid}" if cid else None
+                        if art_hi or link:
+                            return art_hi, link
+        return None, None
 
-    def _lookup_deezer(self, artist: str, track: str, album: Optional[str]) -> Optional[str]:
+    def _lookup_deezer(
+        self, artist: str, track: str, album: Optional[str]
+    ) -> Tuple[Optional[str], Optional[str]]:
         clean_track = clean_query_text(track)
         clean_album = clean_query_text(album) if album else ""
         artist_l = artist.lower()
@@ -259,18 +282,24 @@ class ArtResolver:
         url = f"{DEEZER_SEARCH}?{urllib.parse.urlencode({'q': q, 'limit': 5})}"
         code, data = http_get_json(url, timeout=6.0)
         if not (200 <= code < 300) or not isinstance(data, dict):
-            return None
-        for item in data.get("data") or []:
-            alb = item.get("album") or {}
-            cover = alb.get("cover_big") or alb.get("cover_medium")
-            if not cover:
-                continue
-            if clean_album:
-                res_alb = (alb.get("title") or "").lower()
+            return None, None
+        items = data.get("data") or []
+        best = None
+        if clean_album:
+            for item in items:
+                res_alb = ((item.get("album") or {}).get("title") or "").lower()
                 if clean_album.lower() in res_alb or res_alb in clean_album.lower():
-                    return cover
-            return cover
-        return None
+                    best = item
+                    break
+        if best is None and items:
+            best = items[0]
+        if not best:
+            return None, None
+        alb = best.get("album") or {}
+        cover = alb.get("cover_big") or alb.get("cover_medium")
+        tid = best.get("id")
+        link = f"https://song.link/d/{tid}" if tid else None
+        return cover, link
 
 
 class DiscordIPC:
@@ -488,9 +517,13 @@ def main() -> int:
             if track_key != current_key:
                 current_key = track_key
                 current_start = int(time.time())
-                art_url = resolver.resolve(artist, track, album or None, release_mbid, recording_mbid)
+                art_url, song_link = resolver.resolve(artist, track, album or None, release_mbid, recording_mbid)
 
                 assets: Dict[str, Any] = {"large_image": art_url}
+                if album:
+                    assets["large_text"] = clip(album)
+                if song_link:
+                    assets["large_url"] = song_link
 
                 timestamps: Dict[str, int] = {"start": current_start}
                 if isinstance(duration_ms, (int, float)) and duration_ms > 0:
@@ -498,12 +531,15 @@ def main() -> int:
 
                 last_activity = {
                     "type": 2,  # Listening
-                    "status_display_type": 2,  # Show details ("Artist - Track") in member list preview
-                    "details": clip(f"{artist} - {track}"),
-                    "state": clip(album if album else artist),
+                    "name": clip(f"{artist} - {track}"),
+                    "status_display_type": 0,  # Show name ("Artist - Track") in member list preview & header
+                    "details": clip(track),
+                    "state": clip(artist),
                     "assets": assets,
                     "timestamps": timestamps,
                 }
+                if song_link:
+                    last_activity["details_url"] = song_link
                 log(f"Now Playing: {artist} - {track}" + (f" ({album})" if album else ""))
 
             if last_activity is not None:
