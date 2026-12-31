@@ -11,6 +11,7 @@ Zero third-party dependencies — uses only the Python 3 standard library.
 """
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -137,6 +138,13 @@ class MBIDResolver:
                 return album[: -len(suffix)].strip()
         return album
 
+    @staticmethod
+    def _clean_title_for_query(title: str) -> str:
+        cleaned = re.sub(r"\s*\[[^\]]*\]", "", title)
+        cleaned = re.sub(r"\s*\([^\)]*\)", "", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        return cleaned
+
     def lookup(self, artist: str, title: str, album: Optional[str], token: str) -> Optional[Dict[str, Any]]:
         key = f"{artist.lower()}|{title.lower()}|{(album or '').lower()}"
         if key in self.cache:
@@ -147,7 +155,7 @@ class MBIDResolver:
         had_transient = False
         partial_match: Optional[Dict[str, Any]] = None
 
-        # 1. Authenticated ListenBrainz lookup (with release, then without release)
+        # 1a/1b. Authenticated ListenBrainz lookup (with release, then without release)
         for include_release in ([True, False] if album else [False]):
             status, match = self._lookup_lb(artist, title, album if include_release else None, token)
             if status == "transient":
@@ -159,8 +167,22 @@ class MBIDResolver:
                 if partial_match is None:
                     partial_match = match
 
+        # 1c. Retry ListenBrainz with bracketed/parenthesized suffixes stripped from title (search query only)
+        cleaned_title = self._clean_title_for_query(title)
+        if cleaned_title and cleaned_title.lower() != title.lower():
+            status, match = self._lookup_lb(artist, cleaned_title, None, token)
+            if status == "transient":
+                had_transient = True
+            elif match:
+                if match.get("release_mbid"):
+                    self._store(key, match)
+                    return match
+                if partial_match is None:
+                    partial_match = match
+
         # 2. Gentle single-shot MusicBrainz fallback (search query only; raw metadata untouched)
-        status, mb_match = self._lookup_mb(artist, title, self._clean_release_for_query(album))
+        search_title = cleaned_title or title
+        status, mb_match = self._lookup_mb(artist, search_title, self._clean_release_for_query(album))
         if status == "transient":
             had_transient = True
         elif mb_match:

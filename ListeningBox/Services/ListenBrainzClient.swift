@@ -94,7 +94,7 @@ actor ListenBrainzClient {
         var bestPartialMatch: MBIDMatch?
 
         // 1a. Authenticated ListenBrainz metadata lookup with release_name first
-        switch await lookupViaListenBrainz(track: track, token: token, includeRelease: true) {
+        switch await lookupViaListenBrainz(artist: track.artist, title: track.title, release: track.album, token: token) {
         case .found(let match):
             if match.releaseMBID != nil {
                 storeInCache(key: cacheKey, match: match)
@@ -111,7 +111,7 @@ actor ListenBrainzClient {
         // (Apple Music's " - Single" / " - EP" suffixes often break release matching)
         let hasAlbum = track.album.map { !$0.isEmpty } ?? false
         if hasAlbum {
-            switch await lookupViaListenBrainz(track: track, token: token, includeRelease: false) {
+            switch await lookupViaListenBrainz(artist: track.artist, title: track.title, release: nil, token: token) {
             case .found(let match):
                 if match.releaseMBID != nil {
                     storeInCache(key: cacheKey, match: match)
@@ -127,8 +127,28 @@ actor ListenBrainzClient {
             }
         }
 
-        // 2. Single gentle fallback to MusicBrainz recording search (using normalized release query)
-        switch await lookupViaMusicBrainz(track: track) {
+        // 1c. Retry ListenBrainz with bracketed/parenthesized suffixes stripped from title (search query only)
+        // Catches tracks like "no stillson 6 cirk [Houston, TX 12.17.16]" or "(feat. ...)" / "(Remastered)".
+        let cleanedTitle = cleanedTitleForSearch(track.title)
+        if !cleanedTitle.isEmpty && cleanedTitle.lowercased() != track.title.lowercased() {
+            switch await lookupViaListenBrainz(artist: track.artist, title: cleanedTitle, release: nil, token: token) {
+            case .found(let match):
+                if match.releaseMBID != nil {
+                    storeInCache(key: cacheKey, match: match)
+                    return match
+                }
+                if bestPartialMatch == nil {
+                    bestPartialMatch = match
+                }
+            case .notFound:
+                break
+            case .transientError:
+                hitTransientError = true
+            }
+        }
+
+        // 2. Single gentle fallback to MusicBrainz recording search (using cleaned title & normalized release query)
+        switch await lookupViaMusicBrainz(track: track, searchTitle: cleanedTitle.isEmpty ? track.title : cleanedTitle) {
         case .found(let match) where match.hasAnyMBID:
             storeInCache(key: cacheKey, match: match)
             return match
@@ -178,16 +198,27 @@ actor ListenBrainzClient {
         try? data.write(to: cacheFileURL, options: .atomic)
     }
 
-    private func lookupViaListenBrainz(track: TrackInfo, token: String, includeRelease: Bool) async -> LookupOutcome {
+    /// Strips `[...]` and `(...)` segments ONLY for fallback MBID search queries.
+    /// Submitted track/artist/album metadata is never altered.
+    private func cleanedTitleForSearch(_ title: String) -> String {
+        let withoutBrackets = title
+            .replacingOccurrences(of: #"\s*\[[^\]]*\]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*\([^\)]*\)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return withoutBrackets
+    }
+
+    private func lookupViaListenBrainz(artist: String, title: String, release: String?, token: String) async -> LookupOutcome {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .transientError }
 
         var components = URLComponents(url: lbBaseURL.appendingPathComponent("1/metadata/lookup/"), resolvingAgainstBaseURL: false)
         var items = [
-            URLQueryItem(name: "artist_name", value: track.artist),
-            URLQueryItem(name: "recording_name", value: track.title)
+            URLQueryItem(name: "artist_name", value: artist),
+            URLQueryItem(name: "recording_name", value: title)
         ]
-        if includeRelease, let album = track.album, !album.isEmpty {
+        if let album = release, !album.isEmpty {
             items.append(URLQueryItem(name: "release_name", value: album))
         }
         components?.queryItems = items
@@ -222,8 +253,8 @@ actor ListenBrainzClient {
         }
     }
 
-    private func lookupViaMusicBrainz(track: TrackInfo) async -> LookupOutcome {
-        let escapedTrack = escapeLucene(track.title)
+    private func lookupViaMusicBrainz(track: TrackInfo, searchTitle: String) async -> LookupOutcome {
+        let escapedTrack = escapeLucene(searchTitle)
         let escapedArtist = escapeLucene(track.artist)
         var query = "recording:\"\(escapedTrack)\" AND artist:\"\(escapedArtist)\""
         let normalizedAlbum = track.album.map(normalizedReleaseForSearch)
