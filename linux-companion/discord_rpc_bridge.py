@@ -531,8 +531,8 @@ def main() -> int:
 
                 last_activity = {
                     "type": 2,  # Listening
-                    "name": clip(f"{artist} - {track}"),
-                    "status_display_type": 0,  # Show name ("Artist - Track") in member list preview & header
+                    "name": clip(f"{track} - {artist}"),
+                    "status_display_type": 0,  # Show name ("Track - Artist") in member list preview & header
                     "details": clip(track),
                     "state": clip(artist),
                     "assets": assets,
