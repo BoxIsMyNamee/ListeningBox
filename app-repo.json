@@ -14,6 +14,14 @@
       "tintColor": "eb734b",
       "versions": [
         {
+          "version": "1.0.12",
+          "date": "2026-12-31T04:29:56Z",
+          "size": 264581,
+          "downloadURL": "https://github.com/BoxIsMyNamee/ListeningBox/releases/download/v1.0.12/ListeningBox.ipa",
+          "localizedDescription": "Add bracket/parenthesis-stripped search-query MBID fallback to iOS and macOS ListeningBox",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.10",
           "date": "2026-12-30T04:09:20Z",
           "size": 263347,
@@ -47,11 +55,11 @@
         }
       ],
       "appPermissions": {},
-      "version": "1.0.10",
-      "versionDate": "2026-12-30T04:09:20Z",
-      "versionDescription": "Use macos-15-intel runner to bypass arm64 macOS queue",
-      "size": 263347,
-      "downloadURL": "https://github.com/BoxIsMyNamee/ListeningBox/releases/download/v1.0.10/ListeningBox.ipa"
+      "version": "1.0.12",
+      "versionDate": "2026-12-31T04:29:56Z",
+      "versionDescription": "Add bracket/parenthesis-stripped search-query MBID fallback to iOS and macOS ListeningBox",
+      "size": 264581,
+      "downloadURL": "https://github.com/BoxIsMyNamee/ListeningBox/releases/download/v1.0.12/ListeningBox.ipa"
     }
   ]
 }
