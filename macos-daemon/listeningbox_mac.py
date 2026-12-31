@@ -304,7 +304,8 @@ class ListenBrainzClient:
     def _auth_headers(self) -> Dict[str, str]:
         return {"Authorization": f"Token {self.token}"}
 
-    def current_playing_now_client(self) -> Optional[str]:
+    def current_playing_now(self) -> Optional[Tuple[str, str, str]]:
+        """Returns (submission_client, artist_name, track_name) for active ListenBrainz playing-now, or None."""
         if not self.username:
             return None
         url = f"{LB_BASE}/1/user/{urllib.parse.quote(self.username)}/playing-now"
@@ -314,8 +315,13 @@ class ListenBrainzClient:
         listens = (data.get("payload") or {}).get("listens") or []
         if not listens:
             return None
-        info = ((listens[0].get("track_metadata") or {}).get("additional_info") or {})
-        return info.get("submission_client")
+        tm = listens[0].get("track_metadata") or {}
+        info = tm.get("additional_info") or {}
+        return (
+            (info.get("submission_client") or "").strip(),
+            (tm.get("artist_name") or "").strip(),
+            (tm.get("track_name") or "").strip(),
+        )
 
     def build_track_metadata(self, track: Dict[str, Any], mbids: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         additional: Dict[str, Any] = {
@@ -353,11 +359,19 @@ class ListenBrainzClient:
         code, _, raw = http_json("POST", f"{LB_BASE}/1/submit-listens", headers=self._auth_headers(), body=body)
         return (200 <= code < 300), f"HTTP {code}: {raw[:160]}"
 
-    def clear_playing_now(self) -> None:
-        # Don't wipe iPhone ListeningBox if it took over
-        owner = (self.current_playing_now_client() or "").lower()
-        if owner and owner != CLIENT_NAME.lower():
-            return
+    def clear_playing_now(self, expected_artist: Optional[str] = None, expected_title: Optional[str] = None) -> bool:
+        """Delete playing-now ONLY if it still belongs to this client and the track we sent."""
+        active = self.current_playing_now()
+        if active is None:
+            return False
+        owner, active_artist, active_title = active
+        if owner and owner.lower() != CLIENT_NAME.lower():
+            log(f"Skipped clearing Playing Now (owned by {owner})")
+            return False
+        if expected_artist and expected_title:
+            if (active_artist.lower(), active_title.lower()) != (expected_artist.lower(), expected_title.lower()):
+                log(f"Skipped clearing Playing Now (another device took over: {active_artist} - {active_title})")
+                return False
         http_json(
             "POST",
             f"{LB_BASE}/1/playing-now/delete",
@@ -365,6 +379,7 @@ class ListenBrainzClient:
             body={"submission_client": CLIENT_NAME},
             timeout=6.0,
         )
+        return True
 
     def submit_single(
         self, track: Dict[str, Any], listened_at: int, mbids: Optional[Dict[str, Any]]
@@ -563,6 +578,7 @@ def main() -> None:
     threshold: float = 0.0
     has_scrobbled: bool = False
     has_sent_playing_now: bool = False
+    last_playing_now_track: Optional[Tuple[str, str]] = None
     playing_now_due_at: Optional[float] = None
     paused_since: Optional[float] = None
     last_tick: Optional[float] = None
@@ -604,9 +620,11 @@ def main() -> None:
                     if paused_since is None:
                         paused_since = now
                 if has_sent_playing_now and paused_since is not None and (now - paused_since) >= PAUSE_CLEAR_DELAY:
-                    client.clear_playing_now()
+                    exp_a, exp_t = last_playing_now_track or (None, None)
+                    if client.clear_playing_now(exp_a, exp_t):
+                        log("Cleared Playing Now (Music.app stopped)")
                     has_sent_playing_now = False
-                    log("Cleared Playing Now (Music.app stopped)")
+                    last_playing_now_track = None
                 time.sleep(POLL_SECONDS)
                 continue
 
@@ -652,15 +670,18 @@ def main() -> None:
                 if paused_since is None:
                     paused_since = now
                 if has_sent_playing_now and (now - paused_since) >= PAUSE_CLEAR_DELAY:
-                    client.clear_playing_now()
+                    exp_a, exp_t = last_playing_now_track or (None, None)
+                    if client.clear_playing_now(exp_a, exp_t):
+                        log("Cleared Playing Now (paused)")
                     has_sent_playing_now = False
-                    log("Cleared Playing Now (paused)")
+                    last_playing_now_track = None
 
             # Send Playing Now once debounce elapses
             if is_playing and current_track and not has_sent_playing_now and playing_now_due_at and now >= playing_now_due_at:
                 ok, info = client.submit_playing_now(current_track, current_mbids)
                 if ok:
                     has_sent_playing_now = True
+                    last_playing_now_track = (current_track["artist"], current_track["title"])
                     playing_now_due_at = None
                     art = " [art linked]" if (current_mbids and current_mbids.get("release_mbid")) else ""
                     log(f"Playing Now: {current_track['artist']} - {current_track['title']}{art}")
@@ -684,7 +705,8 @@ def main() -> None:
             time.sleep(POLL_SECONDS)
     finally:
         if has_sent_playing_now:
-            client.clear_playing_now()
+            exp_a, exp_t = last_playing_now_track or (None, None)
+            client.clear_playing_now(exp_a, exp_t)
         log("ListeningBox macOS daemon stopped.")
 
 
