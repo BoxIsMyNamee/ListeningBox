@@ -40,7 +40,7 @@ DEEZER_SEARCH = "https://api.deezer.com/search"
 
 # Same public Discord Application ID used by Vencord's MusicRichPresence
 DEFAULT_CLIENT_ID = "1108588077900898414"
-FALLBACK_ART_URL = "https://raw.githubusercontent.com/metabrainz/listenbrainz-server/master/frontend/img/listenbrainz-logo-icon.png"
+FALLBACK_ART_URL = "https://raw.githubusercontent.com/BoxIsMyNamee/ListeningBox/main/linux-companion/placeholder.jpg"
 
 USER_AGENT = "ListeningBox-DiscordRPC/1.0 (https://github.com/BoxIsMyNamee/ListeningBox)"
 CACHE_DIR = Path.home() / ".config" / "listeningbox-rpc"
