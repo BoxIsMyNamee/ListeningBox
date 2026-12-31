@@ -161,7 +161,7 @@ final class ScrobbleManager: ObservableObject {
         if hasSentPlayingNow {
             hasSentPlayingNow = false
             let token = userToken
-            let user = username
+            let user = connectedUsername
             let track = currentTrack
             Task { [weak self] in
                 await self?.client.clearPlayingNow(
@@ -373,7 +373,7 @@ final class ScrobbleManager: ObservableObject {
             }
             guard !Task.isCancelled, !self.isPlaying, self.hasSentPlayingNow else { return }
             let token = self.userToken
-            let user = self.username
+            let user = self.connectedUsername
             let track = self.currentTrack
             self.hasSentPlayingNow = false
             let cleared = await self.client.clearPlayingNow(
